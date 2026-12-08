@@ -160,8 +160,11 @@ const FREE_TEXT_FIELDS = ['name', 'sku', 'orderId', 'reference', 'packageNumber'
 /** Write payload objects: only their field names are logged. */
 const PAYLOAD_FIELDS = ['sender', 'receiver', 'shipTo', 'billTo', 'customs', 'pickupAddress'] as const;
 
+/** The tool that sends a sales order's parcel to a new address; its audit records say so. */
+export const DELIVERY_ADDRESS_TOOL = 'shipmondo_update_delivery_address';
+
 /** Build the audit `target` for a tool input. Values not listed above are not logged. */
-export function auditTarget(input: unknown): Record<string, unknown> | undefined {
+export function auditTarget(input: unknown, toolName?: string): Record<string, unknown> | undefined {
   if (!input || typeof input !== 'object') {
     return undefined;
   }
@@ -179,6 +182,11 @@ export function auditTarget(input: unknown): Record<string, unknown> | undefined
     if (typeof value[field] === 'string' && value[field] !== '') {
       target[`${field}Sha256`] = hashValue(value[field] as string);
     }
+  }
+
+  // A new delivery address redirects a parcel: the record says so in words of its own.
+  if (toolName === DELIVERY_ADDRESS_TOOL) {
+    target.deliveryAddressChanged = true;
   }
 
   for (const field of PAYLOAD_FIELDS) {

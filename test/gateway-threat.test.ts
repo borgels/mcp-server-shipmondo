@@ -73,16 +73,14 @@ describe('the threat model, through callTool', () => {
     }
   });
 
-  it('reduces failures reported inside a successful body to status-only text', async () => {
+  it('keeps nothing of failures reported inside a successful body: a sales order answers in its fixed form', async () => {
     const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1 });
     const result = await gw.callTool('get_sales_order', { salesOrderId: '103', includeFulfillments: true });
-    expect(result.structuredContent).toEqual({
-      order: {
-        metadata: { status: 401, error: 'Shipmondo API request failed with HTTP 401' },
-        failures: [{ status: 403, message: 'Shipmondo API request failed with HTTP 403' }, { message: 'Shipmondo API request failed.' }],
-      },
-      fulfillments: { entries: [], failures: [{ status: 500, message: 'Shipmondo API request failed with HTTP 500' }] },
-    });
+    const data = result.structuredContent as { order: Record<string, unknown>; fulfillments: unknown };
+    expect(data.order.id).toBeNull();
+    expect(Object.keys(data.order)).not.toContain('failures');
+    expect(Object.keys(data.order)).not.toContain('metadata');
+    expect(data.fulfillments).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('Vendor');
   });
 

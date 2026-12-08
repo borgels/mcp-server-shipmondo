@@ -104,7 +104,8 @@ export const shipmentListOutputShape = {
   shipments: z.array(shipmentSummary),
   page: z.number().nullable(),
   totalPages: z.number().nullable(),
-  totalCount: z.number().nullable(),
+  totalCount: z.number().nullable(),  truncated: z.literal(true).optional().describe('Set when rows were left out to keep the answer small.'),
+  truncatedNote: z.string().optional(),
 };
 
 /** One shipment in the short form of list_shipments. */

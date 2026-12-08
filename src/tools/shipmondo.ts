@@ -7,6 +7,7 @@ import { formatUnknownError, type SecretRedactor } from '../errors.js';
 import { batchChangedNothing, batchSummary, type BatchOutcome } from '../batch.js';
 import { checkInputPolicy, checkToolPolicy, isToolDisabled, redactInScope, runInCallScope, validatePolicyConfig } from '../shipmondo/policy.js';
 import { SHIPMONDO_TOOLS, type ToolDefinition } from './shipmondo-table.js';
+import { capAnswer } from '../shipmondo/forms.js';
 
 export { SHIPMONDO_TOOLS } from './shipmondo-table.js';
 export type { ToolDefinition, UpstreamOperation } from './shipmondo-table.js';
@@ -120,7 +121,7 @@ export async function executeTool(
   const { requestId, caller } = normaliseCallContext(context);
   // A batch is audited as one call with its number of rows; the outcome per row goes in the finish record as counts.
   const rows = tool.batch && Array.isArray(input.items) ? input.items.length : undefined;
-  const target = rows === undefined ? auditTarget(input) : { ...auditTarget(input), items: rows };
+  const target = rows === undefined ? auditTarget(input, tool.name) : { ...auditTarget(input, tool.name), items: rows };
   const { redactor } = client;
 
   const policy = checkToolPolicy(tool.name, tool.annotations.readOnlyHint);
@@ -142,7 +143,9 @@ export async function executeTool(
 
   try {
     const handlerClient = tool.annotations.readOnlyHint ? readOnlyClient(client, tool.name) : client;
-    const result = await tool.handler(handlerClient, input as never);
+    // Every answer but a file or a batch is kept under the size limit (src/shipmondo/forms.ts, capAnswer).
+    const raw = await tool.handler(handlerClient, input as never);
+    const result = tool.fileAnswer || tool.batch ? raw : capAnswer(raw);
     const batch = asBatchOutcome(tool, result);
     await writeAuditEvent({
       requestId,

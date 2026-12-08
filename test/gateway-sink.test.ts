@@ -4,7 +4,7 @@
 // spliced from real outputs.
 import { describe, expect, it } from 'vitest';
 import { createShipmondoGateway } from '../src/gateway.js';
-import { visibleTexts } from '../src/key-admission.js';
+import { admitsKey, visibleTexts } from '../src/key-admission.js';
 import { BASE } from './helpers.js';
 
 const json = (body: unknown, status = 200) =>
@@ -103,19 +103,23 @@ describe('the sink check', () => {
     };
     const filler = (n: number) => Array.from({ length: n }, () => String.fromCharCode(0x30 + random(43))).join('');
     let admitted = 0;
-    for (let round = 0; round < 60; round += 1) {
+    // Most windows of a fixed-form answer are our own field names, which the corpus refuses as keys before anything
+    // is built; only keys that would be admitted are run, until 30 of them have been.
+    for (let attempt = 0; attempt < 5000 && admitted < 30; attempt += 1) {
       const text = texts[random(texts.length)]!;
       const start = random(text.length - 5);
       const window = text.slice(start, start + 6);
-      if (!/^[\x21-\x7E]{6}$/.test(window)) continue;
+      if (!/^[!-~]{6}$/.test(window)) continue;
       const apiKey = `${filler(6)}${window}${filler(6)}`;
+      if (!admitsKey(apiKey)) continue;
       const { refused, outputs: seen, results } = await outputs(apiKey);
       if (refused === undefined) admitted += 1;
       expect(leaked(apiKey, seen), apiKey).toEqual([]);
       expect(holdsKey(apiKey, results), apiKey).toBe(false);
     }
     expect(admitted).toBeGreaterThan(0);
-  });
+    // Many gateways, each checking its key: slow on a busy runner.
+  }, 30_000);
 });
 
 describe('failure texts', () => {
