@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Installation from the tarball on the GitHub release; the README no longer points at npm, where the package is
+  not published. `release.yml` attaches the tarball to the release and runs the npm and MCP Registry steps only when
+  the repository variable `NPM_PUBLISH` is `true`, so a release no longer fails on npm.
+
 ## 0.1.0
 
 - First version for the Shipmondo API v3 (HTTP Basic with the API user and key; production by default, sandbox
