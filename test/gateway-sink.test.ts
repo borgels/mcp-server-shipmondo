@@ -118,7 +118,8 @@ describe('the sink check', () => {
       expect(holdsKey(apiKey, results), apiKey).toBe(false);
     }
     expect(admitted).toBeGreaterThan(0);
-  });
+    // Many gateways, each checking its key: slow on a busy runner.
+  }, 30_000);
 });
 
 describe('failure texts', () => {

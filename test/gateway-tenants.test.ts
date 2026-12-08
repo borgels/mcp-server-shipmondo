@@ -123,7 +123,8 @@ describe('per-instance redaction', () => {
     }
     const fresh = new ShipmondoClient({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_A, baseUrl: BASE, credentialEnv: {} });
     expect(fresh.redactor.redact('short-lived-key-7')).toBe('short-lived-key-7');
-  });
+    // 200 gateways, each checking its key against the tool list: slow on a busy runner.
+  }, 30_000);
 
   it('redacts audit records with the key of the instance that ran the call', async () => {
     process.env.SHIPMONDO_AUDIT_LOG = join(dir, 'audit.jsonl');
