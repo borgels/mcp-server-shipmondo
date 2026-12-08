@@ -55,7 +55,7 @@ const bookings = (calls: Call[]) => calls.filter(c => c.method === 'POST' && c.p
 describe('the catalog', () => {
   it('marks exactly the tools that buy freight with costsMoney, and each of them moves money', () => {
     const costs = shipmondoToolCatalog.filter(entry => entry.costsMoney).map(entry => entry.name).sort();
-    expect(costs).toEqual(['create_shipment', 'ship_fulfillment', 'ship_sales_order', 'ship_sales_orders']);
+    expect(costs).toEqual(['create_return_label', 'create_shipment', 'ship_fulfillment', 'ship_sales_order', 'ship_sales_orders']);
     for (const entry of shipmondoToolCatalog.filter(e => e.costsMoney)) {
       expect(entry.movesMoney).toBe(true);
       expect(entry.riskLevel).not.toBe('read');

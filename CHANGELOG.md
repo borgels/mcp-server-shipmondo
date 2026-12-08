@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- New tools: `list_unshipped_orders` (the orders still to ship; the server pages through sales orders 25 at a time
+  and filters on status and shipped percent itself), `find_order` (by order number, customer e-mail or package
+  number: the order, its shipments with tracking links and its returns in one answer) and `create_return_label`
+  (a return label booked like `create_shipment` and e-mailed to the customer's own e-mail on the original shipment;
+  `costsMoney` and `movesMoney`, under the same freight guards).
+- `get_shipment_labels` and `get_end_of_day_list` answer files: `structuredContent` names them, and each file is an
+  embedded resource (`files` on a gateway result, after the text in `content` on the MCP server) instead of base64
+  in the text.
+- `list_shipments` and the other shipment summaries clean and cut the receiver's name, city and reference like the
+  other text from outside Shipmondo.
 - `delete_sales_order` also refuses an order from a webshop (only one made with `create_sales_order` can be deleted),
   an order that is not open, held or cancelled, and an order whose answer lacks `shipped_percent`.
 - Text from webshop customers: `list_sales_orders`, `get_sales_order`, `get_shipment` and the tools that change a

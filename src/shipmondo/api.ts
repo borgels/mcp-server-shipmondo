@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { EXTERNAL_LIMITS, externalText } from './external-text.js';
 import { rowWrite, runBatch, type BatchOutcome } from '../batch.js';
 import { formatUnknownError, nestedFailuresAsStatus, nestedFailureText } from '../errors.js';
 import { encodePathParam } from '../path-params.js';
@@ -104,12 +105,14 @@ export const shipmentListOutputShape = {
   shipments: z.array(shipmentSummary),
   page: z.number().nullable(),
   totalPages: z.number().nullable(),
-  totalCount: z.number().nullable(),  truncated: z.literal(true).optional().describe('Set when rows were left out to keep the answer small.'),
+  totalCount: z.number().nullable(),
+  truncated: z.literal(true).optional().describe('Set when rows were left out to keep the answer small.'),
   truncatedNote: z.string().optional(),
 };
 
 /** One shipment in the short form of list_shipments. */
 export function summariseShipment(value: unknown): z.infer<typeof shipmentSummary> {
+  const L = EXTERNAL_LIMITS;
   const s = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const receiver = (typeof s.receiver === 'object' && s.receiver !== null ? s.receiver : {}) as Record<string, unknown>;
   const servicePoint = (typeof s.service_point === 'object' && s.service_point !== null ? s.service_point : {}) as Record<string, unknown>;
@@ -129,20 +132,20 @@ export function summariseShipment(value: unknown): z.infer<typeof shipmentSummar
   return {
     id: idString(s.id),
     createdAt: str(s.created_at),
-    carrierCode: str(s.carrier_code),
-    productCode: str(s.product_code),
-    packageNumber: str(s.pkg_no),
-    reference: str(s.reference),
-    orderId: str(s.order_id),
-    receiverName: str(receiver.name),
-    receiverZipcode: str(receiver.zipcode),
-    receiverCity: str(receiver.city),
-    receiverCountry: str(receiver.country_code),
-    servicePointName: str(servicePoint.name),
+    carrierCode: externalText(s.carrier_code, L.code),
+    productCode: externalText(s.product_code, L.code),
+    packageNumber: externalText(s.pkg_no, L.code),
+    reference: externalText(s.reference, L.code),
+    orderId: externalText(s.order_id, L.code),
+    receiverName: externalText(receiver.name, L.name),
+    receiverZipcode: externalText(receiver.zipcode ?? receiver.postal_code, L.zipcode),
+    receiverCity: externalText(receiver.city, L.city),
+    receiverCountry: externalText(receiver.country_code, 2),
+    servicePointName: externalText(servicePoint.name, L.name),
     parcels: count,
     weightGrams: weight,
     price: amountString(s.price),
-    sourceType: str(s.source_type),
+    sourceType: externalText(s.source_type, L.code),
     isReturn: idString(s.origin_shipment_id) !== null || s.source_type === 'return',
     returnShipmentId: idString(s.return_shipment_id),
   };
@@ -171,6 +174,8 @@ export interface CreateShipmentInput {
   contents?: string;
   originShipmentId?: string;
   sendLabelToReceiver?: boolean;
+  /** For a return: e-mail the label to the sender (the customer) at the sender's own e-mail on the shipment. */
+  sendLabelToSender?: boolean;
   pickupDate?: string;
   customs?: {
     exportReason: string;
@@ -194,11 +199,13 @@ export function shipmentBody(input: CreateShipmentInput): Record<string, unknown
     parcels: input.parcels.map(toShipmondoParcel),
     service_point_id: input.servicePointId,
     automatic_select_service_point: input.automaticServicePoint,
-    // The label goes only to the receiver's own e-mail on the shipment, never to a free address.
+    // The label goes only to the sender's or receiver's own e-mail on the shipment, never to a free address.
     send_label:
-      input.sendLabelToReceiver && input.receiver.email
-        ? compact({ name: input.receiver.name, email: input.receiver.email, label_format: 'a4_pdf' })
-        : undefined,
+      input.sendLabelToSender && input.sender.email
+        ? compact({ name: input.sender.name, email: input.sender.email, label_format: 'a4_pdf' })
+        : input.sendLabelToReceiver && input.receiver.email
+          ? compact({ name: input.receiver.name, email: input.receiver.email, label_format: 'a4_pdf' })
+          : undefined,
     pickup_details: input.pickupDate ? { date: input.pickupDate } : undefined,
     customs: input.customs
       ? compact({

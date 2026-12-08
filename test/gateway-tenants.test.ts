@@ -213,6 +213,9 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   list_return_portals: {},
   list_return_shipments: { returnPortalId: '7' },
   list_sales_orders: { orderId: '1001' },
+  list_unshipped_orders: { pages: 2 },
+  find_order: { orderNumber: '1001' },
+  create_return_label: { shipmentId: '42', productCode: 'GLSDK_SR' },
   get_sales_order: { salesOrderId: '9', includeFulfillments: true },
   list_packagings: {},
   list_shipment_templates: {},
@@ -310,7 +313,22 @@ describe('tool catalog', () => {
       expect(input, `sample input for ${entry.name}`).toBeDefined();
       // A sales order nothing has happened to, so the delete's own read lets it through.
       const fetchImpl = vi.fn(async () =>
-        Response.json({ ok: true, id: 9, source_name: 'API', order_status: 'open', fulfillment_status: 'unfulfilled', shipped_percent: 0, payment_status: null, order_fulfillments: [] }),
+        Response.json({
+          ok: true,
+          id: 9,
+          source_name: 'API',
+          order_status: 'open',
+          fulfillment_status: 'unfulfilled',
+          shipped_percent: 0,
+          payment_status: null,
+          order_fulfillments: [],
+          // A shipment a return label can be made from.
+          parties: [
+            { type: 'sender', name: 'Demo Lager ApS', address1: 'Industrivej 1', postal_code: '5000', city: 'Odense C', country_code: 'DK' },
+            { type: 'receiver', name: 'Lise Jensen', address1: 'Skovvej 2', postal_code: '8000', city: 'Aarhus C', country_code: 'DK', email: 'lise@example.com' },
+          ],
+          parcels: [{ quantity: 1, weight: 1000 }],
+        }),
       );
       const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
       const result = await gw.callTool(entry.name, input!);

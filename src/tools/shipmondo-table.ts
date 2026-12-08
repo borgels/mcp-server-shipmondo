@@ -56,6 +56,8 @@ import {
   bookShipment,
   cancelOutputShape,
   cancelShipment,
+  createReturnLabel,
+  returnLabelOutputShape,
   MAX_BOOKINGS_PER_CALL,
   MAX_PARCELS_PER_SHIPMENT,
   shipFulfillment,
@@ -64,6 +66,17 @@ import {
   templateBookingOutputShape,
 } from '../shipmondo/freight.js';
 import { salesOrderDetail, salesOrderDetailForm, fulfillmentForm, fulfillmentSummaryShape, salesOrderListOutputShape, salesOrderOutputShape, shipmentOutputShape } from '../shipmondo/forms.js';
+import { endOfDayList, fileOutputShape, shipmentLabels } from '../shipmondo/files.js';
+import {
+  findOrder,
+  findOrderOutputShape,
+  listUnshippedOrders,
+  MAX_FOUND_ORDERS,
+  MAX_SHIPMENTS_PER_ORDER,
+  MAX_UNSHIPPED_PAGES,
+  UNSHIPPED_PAGE_SIZE,
+  unshippedOutputShape,
+} from '../shipmondo/lookup.js';
 import { getSalesOrder, getShipment, listSalesOrders, updateDeliveryAddress, updateSalesOrder, type UpdateSalesOrderInput } from '../shipmondo/orders.js';
 
 /** The answer of a change to a sales order: the order in its fixed form (src/shipmondo/forms.ts). */
@@ -359,30 +372,30 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_get_shipment_labels',
     title: 'Get Shipment Labels (Shipmondo)',
-    description: 'The shipping labels of one shipment as a base64 file, to print or send on.',
+    description: 'The shipping labels of one shipment, attached to the answer as files (PDF, PNG or ZPL) to print or send on.',
     inputShape: { shipmentId, labelFormat: labelFormat.optional() },
+    outputShape: fileOutputShape,
     annotations: READ_TOOL_ANNOTATIONS,
-    returnsUpstreamContent: true,
+    returnsUpstreamContent: false,
     summary: 'Fetched labels.',
     upstream: [read('/shipments/{shipmentId}/labels')],
     functions: [],
     fileAnswer: true,
-    handler: async (client, input) =>
-      get(client, '/shipments/{shipmentId}/labels', [['shipmentId', input.shipmentId]], { label_format: input.labelFormat }),
+    handler: async (client, input) => shipmentLabels(client, input),
   }),
   defineTool({
     name: 'shipmondo_get_end_of_day_list',
     title: 'Get End of Day List (Shipmondo)',
-    description: "A carrier's end of day list (the shipments handed over in a period) as a base64 PDF.",
+    description: "A carrier's end of day list (the shipments handed over in a period), attached to the answer as a PDF file.",
     inputShape: { carrierCode, from: dateOrDateTime, to: dateOrDateTime },
+    outputShape: fileOutputShape,
     annotations: READ_TOOL_ANNOTATIONS,
-    returnsUpstreamContent: true,
+    returnsUpstreamContent: false,
     summary: 'Fetched end of day list.',
     upstream: [read('/documents/end_of_day')],
     functions: [],
     fileAnswer: true,
-    handler: async (client, input) =>
-      get(client, '/documents/end_of_day', [], { carrier_code: input.carrierCode, from_time: input.from, to_time: input.to }),
+    handler: async (client, input) => endOfDayList(client, input),
   }),
   defineTool({
     name: 'shipmondo_create_shipment',
@@ -437,6 +450,29 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
     movesMoney: true,
     handler: async (client, input) => bookShipment(client, input as CreateShipmentInput & { allowDuplicate?: boolean }),
+  }),
+  defineTool({
+    name: 'shipmondo_create_return_label',
+    title: 'Create Return Label (Shipmondo)',
+    description: `Book a return label for a shipment the customer wants to send back: the customer (the original receiver) is the sender and the original sender is the receiver, with the parcels of the original unless given. The label is e-mailed to the customer's own e-mail on the original shipment (emailCustomer: false to send it yourself; never to another address). Give a return product (list_shipping_products). The exact price is asked first and given with the price charged. ${COSTS} ${CONFIRM}`,
+    inputShape: {
+      shipmentId: shipmentId.describe('The original (outbound) shipment.'),
+      productCode: productCode.describe('A return product of the carrier.'),
+      parcels: z.array(parcel).min(1).max(MAX_PARCELS_PER_SHIPMENT).optional().describe('The parcels going back, if not those of the original.'),
+      servicePointId: z.string().trim().min(1).max(60).optional().describe('Service point where the customer hands in the return, when the product needs one.'),
+      emailCustomer: z.boolean().optional().describe("E-mail the label to the customer's own e-mail on the original shipment. Default true."),
+      allowDuplicate,
+    },
+    outputShape: returnLabelOutputShape,
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Booked return label.',
+    upstream: [read('/shipments/{shipmentId}'), { access: 'read', method: 'POST', path: '/quotes' }, write('POST', '/shipments')],
+    functions: [],
+    costsMoney: true,
+    // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
+    movesMoney: true,
+    handler: async (client, input) => createReturnLabel(client, input),
   }),
   defineTool({
     name: 'shipmondo_cancel_shipment',
@@ -667,6 +703,42 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   }),
 
   // --- Sales orders --------------------------------------------------------------------------------------------------
+  defineTool({
+    name: 'shipmondo_list_unshipped_orders',
+    title: 'List Unshipped Orders (Shipmondo)',
+    description: `The sales orders still to ship: open, processing, packed or on hold and not fully shipped, newest first, in the short form of list_sales_orders. The server reads up to pages x ${UNSHIPPED_PAGE_SIZE} orders (Shipmondo cannot filter on status) and says when there are more; narrow with createdFrom or read on with fromPage.`,
+    inputShape: {
+      createdFrom: dateOrDateTime.optional(),
+      createdTo: dateOrDateTime.optional(),
+      includeOnHold: z.boolean().optional().describe('Include orders on hold. Default true.'),
+      pages: z.number().int().min(1).max(MAX_UNSHIPPED_PAGES).optional().describe(`Pages of ${UNSHIPPED_PAGE_SIZE} orders to read, 1 to ${MAX_UNSHIPPED_PAGES}. Default 4.`),
+      fromPage: z.number().int().min(1).max(100_000).optional().describe('The page to start from (nextPage of an earlier answer). Default 1.'),
+    },
+    outputShape: unshippedOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Listed unshipped orders.',
+    upstream: [read('/sales_orders')],
+    functions: [],
+    handler: async (client, input) => listUnshippedOrders(client, input),
+  }),
+  defineTool({
+    name: 'shipmondo_find_order',
+    title: 'Find Order (Shipmondo)',
+    description: `Find an order by the webshop's order number, the customer's e-mail or a package number, and get in one answer the order, its shipments with tracking links, and its returns (with the reasons and comments the customer gave). Give exactly one of orderNumber, customerEmail and packageNumber. At most ${MAX_FOUND_ORDERS} orders and ${MAX_SHIPMENTS_PER_ORDER} shipments per order.`,
+    inputShape: {
+      orderNumber: z.string().trim().min(1).max(100).optional().describe("The webshop's order number."),
+      customerEmail: z.string().trim().email().max(200).optional().describe("The customer's billing e-mail."),
+      packageNumber: z.string().trim().regex(/^[A-Za-z0-9-]{4,60}$/, 'a package number: letters, digits and dashes').optional(),
+    },
+    outputShape: findOrderOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Looked up the order.',
+    upstream: [read('/sales_orders'), read('/shipments'), read('/shipments/{shipmentId}')],
+    functions: [],
+    handler: async (client, input) => findOrder(client, input),
+  }),
   defineTool({
     name: 'shipmondo_list_sales_orders',
     title: 'List Sales Orders (Shipmondo)',
