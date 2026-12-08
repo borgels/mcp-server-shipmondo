@@ -181,6 +181,11 @@ export function auditTarget(input: unknown): Record<string, unknown> | undefined
     }
   }
 
+  // A new delivery address redirects a parcel: the record says so in words of its own.
+  if (value.changeDeliveryAddress === true && value.shipTo && typeof value.shipTo === 'object') {
+    target.deliveryAddressChanged = true;
+  }
+
   for (const field of PAYLOAD_FIELDS) {
     const payload = value[field];
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {

@@ -24,7 +24,7 @@ Not included: webhooks, carrier agreement setup and other account settings, the 
 | `shipmondo_list_payment_requests` | Shipmondo's payment requests to the account (invoices for freight and subscription). Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_staff_accounts` | The people with a login to the account, to assign a sales order to someone. |
 | `shipmondo_list_shipments` | Find shipments, newest first, in a short fixed form: carrier, package number for tracking, receiver, parcels, price and whether it is a return. Filter by order number, package number, reference, carrier, receiver country or creation time. |
-| `shipmondo_get_shipment` | One shipment in full: parties, parcels with package numbers, services, price, service point and customs. |
+| `shipmondo_get_shipment` | One shipment in a fixed form: carrier, product, services, price, parcels with package numbers, and the parties (sender, receiver, service point) as external text. |
 | `shipmondo_get_shipment_labels` | The shipping labels of one shipment as a base64 file, to print or send on. |
 | `shipmondo_get_end_of_day_list` | A carrier's end of day list (the shipments handed over in a period) as a base64 PDF. |
 | `shipmondo_create_shipment` *(write, costs money, moves money)* | Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. The exact price is asked first and given with the price charged. At most 10 parcels. Fetch the label afterwards with get_shipment_labels. Buys freight: the price is drawn from the account balance or invoiced by Shipmondo, and the answer gives it. The same booking repeated within 10 minutes is refused unless allowDuplicate is true, and an account books at most 25 shipments per 10 minutes through this server. |
@@ -39,13 +39,13 @@ Not included: webhooks, carrier agreement setup and other account settings, the 
 | `shipmondo_create_pickup_request` *(write)* | Book a carrier to pick up shipments at an address within a time window (DHL Express, UPS, FedEx, Geodis, DHL Freight, PostNord, Bring, DB Schenker). |
 | `shipmondo_list_return_portals` | The account's return portals, where customers make their own returns. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_return_shipments` | Returns made in one return portal, newest first, in the short form of list_shipments. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
-| `shipmondo_list_sales_orders` | Sales orders from the webshops and the API, with order, fulfillment and payment status, lines and addresses. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
-| `shipmondo_get_sales_order` | One sales order with lines, addresses, payment and status; with includeFulfillments also what has been packed and shipped. |
+| `shipmondo_list_sales_orders` | Sales orders from the webshops and the API, in a short fixed form: order, fulfillment and payment status, totals, and what the webshop and its customer wrote (addresses, note) as external text. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Lines are in get_sales_order. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_get_sales_order` | One sales order in a fixed form: status, totals, lines (at most 100), what has been packed and shipped, and what the webshop and its customer wrote (addresses, note) as external text. With includeFulfillments, the fulfillments are also read with their lines and return comments. |
 | `shipmondo_list_packagings` | The packagings (boxes) sales orders can be packed in. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_shipment_templates` | Shipment templates: the product, services and sender a sales order is shipped with. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_shipment_drafts` | Shipments saved as drafts and not yet booked. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_create_sales_order` *(write)* | Create a sales order (an order from somewhere other than a connected webshop, e.g. by phone): order number, delivery address, lines and totals. |
-| `shipmondo_update_sales_order` *(write)* | Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. |
+| `shipmondo_update_sales_order` *(write)* | Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. A new delivery address (shipTo) redirects the parcel: it needs changeDeliveryAddress: true, only when the user asked for it, and is recorded in the audit as a changed address. |
 | `shipmondo_set_sales_order_note` *(write)* | Set the internal note of a sales order (at most 256 characters). |
 | `shipmondo_hold_sales_order` *(write)* | Put a sales order on hold, so it is not packed or shipped. |
 | `shipmondo_resume_sales_order` *(write)* | Take a sales order off hold. |
@@ -207,7 +207,7 @@ const result = await gateway.callTool('list_shipments', { orderId: '1042' }, { c
 What this server guarantees about the API key, and what it does not. It is
 the yardstick for every change that touches errors, results or audit.
 
-**Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway
+**Scope.** Guarantees (a) to (d) apply to the embeddable gateway
 (`./gateway`), the surface a multi-tenant host uses. The standalone MCP
 server, configured from the environment for one key, keeps best-effort
 redaction: its errors and audit records are redacted with its key, but it is
@@ -236,6 +236,20 @@ not held to these guarantees.
   tenant is kept in process-wide state, except the freight guards: for 10
   minutes, a SHA-256 hash of each booking together with its account, from
   which neither can be read back, and a count of the account's bookings. The MCP server serves one key.
+- **(d) Text from webshop customers comes back in fixed forms.** Sales
+  orders (`list_sales_orders`, `get_sales_order` and the changes to an order)
+  and shipments (`get_shipment`, the bookings) answer in fixed forms
+  (`src/shipmondo/forms.ts`). Order notes, names, addresses, delivery
+  instructions, item names and return comments are kept only in named fields,
+  grouped under `externalText` or in a list of parties, with control and
+  direction characters removed, on one line and cut to a length per field
+  (a note at most 300 characters, an address line 100). No other field of
+  Shipmondo's answer is passed on. Every answer but a label file or a batch
+  outcome is kept under about 60,000 characters: rows are dropped from the end
+  of a list with `truncated: true`, and an answer that is still too large is
+  replaced by a note. A new delivery address (`update_sales_order.shipTo`)
+  redirects a parcel: it needs `changeDeliveryAddress: true`, and the audit
+  record says `deliveryAddressChanged`.
 
 **Not guaranteed (residual risk):** a vendor that deliberately echoes the
 customer's own key back in data. Results are redacted on a best-effort

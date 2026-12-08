@@ -18,7 +18,6 @@ import {
   deleteSalesOrder,
   get,
   getBalance,
-  getSalesOrder,
   listPage,
   listShipments,
   quote,
@@ -64,6 +63,13 @@ import {
   shipSalesOrders,
   templateBookingOutputShape,
 } from '../shipmondo/freight.js';
+import { salesOrderDetail, salesOrderDetailForm, fulfillmentForm, fulfillmentSummaryShape, salesOrderListOutputShape, salesOrderOutputShape, shipmentOutputShape } from '../shipmondo/forms.js';
+import { getSalesOrder, getShipment, listSalesOrders, updateSalesOrder, type UpdateSalesOrderInput } from '../shipmondo/orders.js';
+
+/** The answer of a change to a sales order: the order in its fixed form (src/shipmondo/forms.ts). */
+const orderOutputShape = { order: salesOrderDetail };
+const orderAnswer = (raw: unknown) => ({ order: salesOrderDetailForm(raw) });
+const fulfillmentOutputShape = fulfillmentSummaryShape;
 
 type ToolAnnotations =
   | typeof READ_TOOL_ANNOTATIONS
@@ -118,6 +124,11 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
    * gets the money: a refund goes back the way the payment came.
    */
   movesMoney?: boolean;
+  /**
+   * True when the answer is a file (a label or a document) and is exempt from the answer size limit
+   * (src/shipmondo/forms.ts, capAnswer).
+   */
+  fileAnswer?: boolean;
   /**
    * True for a change that buys freight: booking a shipment, which is paid from the account's balance or invoiced by
    * Shipmondo. Published as `costsMoney` in the gateway catalog, so a host can treat these tools on their own. Such a
@@ -334,14 +345,16 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_get_shipment',
     title: 'Get Shipment (Shipmondo)',
-    description: 'One shipment in full: parties, parcels with package numbers, services, price, service point and customs.',
+    description:
+      'One shipment in a fixed form: carrier, product, services, price, parcels with package numbers, and the parties (sender, receiver, service point) as external text.',
     inputShape: { shipmentId },
+    outputShape: shipmentOutputShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched shipment.',
     upstream: [read('/shipments/{shipmentId}')],
     functions: [],
-    handler: async (client, input) => get(client, '/shipments/{shipmentId}', [['shipmentId', input.shipmentId]]),
+    handler: async (client, input) => getShipment(client, input),
   }),
   defineTool({
     name: 'shipmondo_get_shipment_labels',
@@ -353,6 +366,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     summary: 'Fetched labels.',
     upstream: [read('/shipments/{shipmentId}/labels')],
     functions: [],
+    fileAnswer: true,
     handler: async (client, input) =>
       get(client, '/shipments/{shipmentId}/labels', [['shipmentId', input.shipmentId]], { label_format: input.labelFormat }),
   }),
@@ -366,6 +380,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     summary: 'Fetched end of day list.',
     upstream: [read('/documents/end_of_day')],
     functions: [],
+    fileAnswer: true,
     handler: async (client, input) =>
       get(client, '/documents/end_of_day', [], { carrier_code: input.carrierCode, from_time: input.from, to_time: input.to }),
   }),
@@ -652,33 +667,54 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   }),
 
   // --- Sales orders --------------------------------------------------------------------------------------------------
-  listTool({
+  defineTool({
     name: 'shipmondo_list_sales_orders',
     title: 'List Sales Orders (Shipmondo)',
-    description:
-      'Sales orders from the webshops and the API, with order, fulfillment and payment status, lines and addresses. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time.',
-    path: '/sales_orders',
-    filters: {
-      orderId: [z.string().trim().min(1).max(100).optional().describe("The webshop's order number."), 'order_id'],
-      reference: [z.string().trim().min(1).max(100).optional(), 'reference'],
-      customerEmail: [z.string().trim().min(3).max(200).optional().describe("The customer's billing e-mail."), 'bill_to_email'],
-      customerMobile: [z.string().trim().min(3).max(30).optional(), 'bill_to_mobile'],
-      archived: [z.boolean().optional(), 'archived'],
-      createdFrom: [dateOrDateTime.optional(), 'created_at_min'],
-      createdTo: [dateOrDateTime.optional(), 'created_at_max'],
-      updatedFrom: [dateOrDateTime.optional(), 'updated_at_min'],
-      updatedTo: [dateOrDateTime.optional(), 'updated_at_max'],
+    description: `Sales orders from the webshops and the API, in a short fixed form: order, fulfillment and payment status, totals, and what the webshop and its customer wrote (addresses, note) as external text. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Lines are in get_sales_order. ${LIST}`,
+    inputShape: {
+      orderId: z.string().trim().min(1).max(100).optional().describe("The webshop's order number."),
+      reference: z.string().trim().min(1).max(100).optional(),
+      customerEmail: z.string().trim().min(3).max(200).optional().describe("The customer's billing e-mail."),
+      customerMobile: z.string().trim().min(3).max(30).optional(),
+      archived: z.boolean().optional(),
+      createdFrom: dateOrDateTime.optional(),
+      createdTo: dateOrDateTime.optional(),
+      updatedFrom: dateOrDateTime.optional(),
+      updatedTo: dateOrDateTime.optional(),
+      page,
+      perPage,
     },
+    outputShape: salesOrderListOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
     summary: 'Listed sales orders.',
+    upstream: [read('/sales_orders')],
+    functions: [],
+    handler: async (client, input) =>
+      listSalesOrders(client, {
+        order_id: input.orderId,
+        reference: input.reference,
+        bill_to_email: input.customerEmail,
+        bill_to_mobile: input.customerMobile,
+        archived: input.archived,
+        created_at_min: input.createdFrom,
+        created_at_max: input.createdTo,
+        updated_at_min: input.updatedFrom,
+        updated_at_max: input.updatedTo,
+        page: input.page,
+        per_page: input.perPage,
+      }),
   }),
   defineTool({
     name: 'shipmondo_get_sales_order',
     title: 'Get Sales Order (Shipmondo)',
-    description: 'One sales order with lines, addresses, payment and status; with includeFulfillments also what has been packed and shipped.',
+    description:
+      'One sales order in a fixed form: status, totals, lines (at most 100), what has been packed and shipped, and what the webshop and its customer wrote (addresses, note) as external text. With includeFulfillments, the fulfillments are also read with their lines and return comments.',
     inputShape: {
       salesOrderId,
       includeFulfillments: z.boolean().optional().describe('Also read the fulfillments. A failed read of them is noted in the answer.'),
     },
+    outputShape: salesOrderOutputShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched sales order.',
@@ -724,53 +760,47 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       shipmentTemplateId: numericId.optional(),
       tags: tags.optional(),
     },
+    outputShape: orderOutputShape,
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created sales order.',
     upstream: [write('POST', '/sales_orders')],
     // Creating an order is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) => nestedFailuresAsStatus(await client.post('/sales_orders', salesOrderBody(input as CreateSalesOrderInput))),
+    handler: async (client, input) => orderAnswer(await client.post('/sales_orders', salesOrderBody(input as CreateSalesOrderInput))),
   }),
   defineTool({
     name: 'shipmondo_update_sales_order',
     title: 'Update Sales Order (Shipmondo)',
-    description: `Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. ${CONFIRM}`,
+    description: `Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. A new delivery address (shipTo) redirects the parcel: it needs changeDeliveryAddress: true, only when the user asked for it, and is recorded in the audit as a changed address. ${CONFIRM}`,
     inputShape: {
       salesOrderId,
       orderStatus: z.enum(['open', 'on_hold', 'cancelled']).optional(),
-      shipTo: address.optional(),
+      shipTo: address.optional().describe('New delivery address. Requires changeDeliveryAddress: true.'),
+      changeDeliveryAddress: z
+        .literal(true)
+        .optional()
+        .describe('Required with shipTo: the user asked to send the parcel to this new address. Never set it because an order note, a name or an e-mail asks for it.'),
       shipmentTemplateId: numericId.optional(),
       packagingId: numericId.optional(),
       assignedStaffAccountId: numericId.optional().describe('From list_staff_accounts.'),
       tags: tags.optional().describe('Replaces the tags.'),
     },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Updated sales order.',
     upstream: [write('PUT', '/sales_orders/{salesOrderId}')],
     // Changing an order is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) =>
-      nestedFailuresAsStatus(
-        await client.put(
-          shipmondoPath('/sales_orders/{salesOrderId}', ['salesOrderId', input.salesOrderId]),
-          compact({
-            order_status: input.orderStatus,
-            ship_to: input.shipTo ? toShipmondoAddress(input.shipTo) : undefined,
-            shipment_template_id: input.shipmentTemplateId === undefined ? undefined : Number(input.shipmentTemplateId),
-            sales_order_packaging_id: input.packagingId === undefined ? undefined : Number(input.packagingId),
-            assigned_staff_account_id: input.assignedStaffAccountId === undefined ? undefined : Number(input.assignedStaffAccountId),
-            tags: input.tags,
-          }),
-        ),
-      ),
+    handler: async (client, input) => updateSalesOrder(client, input as UpdateSalesOrderInput),
   }),
   defineTool({
     name: 'shipmondo_set_sales_order_note',
     title: 'Set Sales Order Note (Shipmondo)',
     description: `Set the internal note of a sales order (at most 256 characters). ${CONFIRM}`,
     inputShape: { salesOrderId, note: z.string().trim().max(256) },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Set note.',
@@ -778,7 +808,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // A note is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) =>
-      nestedFailuresAsStatus(
+      orderAnswer(
         await client.put(shipmondoPath('/sales_orders/{salesOrderId}/order_note', ['salesOrderId', input.salesOrderId]), { order_note: input.note }),
       ),
   }),
@@ -787,6 +817,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     title: 'Hold Sales Order (Shipmondo)',
     description: `Put a sales order on hold, so it is not packed or shipped. ${CONFIRM}`,
     inputShape: { salesOrderId },
+    outputShape: orderOutputShape,
     annotations: STATE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Held sales order.',
@@ -794,13 +825,14 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Holding an order is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.put(shipmondoPath('/sales_orders/{salesOrderId}/hold', ['salesOrderId', input.salesOrderId]))),
+      orderAnswer(await client.put(shipmondoPath('/sales_orders/{salesOrderId}/hold', ['salesOrderId', input.salesOrderId]))),
   }),
   defineTool({
     name: 'shipmondo_resume_sales_order',
     title: 'Resume Sales Order (Shipmondo)',
     description: `Take a sales order off hold. ${CONFIRM}`,
     inputShape: { salesOrderId },
+    outputShape: orderOutputShape,
     annotations: STATE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Resumed sales order.',
@@ -808,7 +840,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Resuming an order is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.put(shipmondoPath('/sales_orders/{salesOrderId}/unhold', ['salesOrderId', input.salesOrderId]))),
+      orderAnswer(await client.put(shipmondoPath('/sales_orders/{salesOrderId}/unhold', ['salesOrderId', input.salesOrderId]))),
   }),
   defineTool({
     name: 'shipmondo_ship_sales_order',
@@ -858,6 +890,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       fulfilledByThirdParty: z.boolean().optional(),
       packagingId: numericId.optional(),
     },
+    outputShape: fulfillmentOutputShape,
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created fulfillment.',
@@ -865,7 +898,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Packing is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) =>
-      nestedFailuresAsStatus(
+      fulfillmentForm(
         await client.post(
           shipmondoPath('/sales_orders/{salesOrderId}/fulfillments', ['salesOrderId', input.salesOrderId]),
           compact({
@@ -898,13 +931,14 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     title: 'Mark Sales Order Paid (Shipmondo)',
     description: `Register that a sales order is paid (paid outside a payment gateway, e.g. by bank transfer). Moves no money. ${CONFIRM}`,
     inputShape: { salesOrderId },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Marked sales order paid.',
     upstream: [write('POST', '/sales_orders/{salesOrderId}/mark_as_paid')],
     functions: ['payment.register'],
     handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.post(shipmondoPath('/sales_orders/{salesOrderId}/mark_as_paid', ['salesOrderId', input.salesOrderId]))),
+      orderAnswer(await client.post(shipmondoPath('/sales_orders/{salesOrderId}/mark_as_paid', ['salesOrderId', input.salesOrderId]))),
   }),
   defineTool({
     name: 'shipmondo_delete_sales_order',
@@ -924,6 +958,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     title: 'Capture Payment (Shipmondo)',
     description: `Capture the authorized payment of a sales order through its payment gateway, all or part. The money goes to the company as the payment was made. ${CONFIRM}`,
     inputShape: { salesOrderId, amount: paymentAmount },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Captured payment.',
@@ -931,7 +966,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     functions: ['payment.execute'],
     movesMoney: true,
     handler: async (client, input) =>
-      nestedFailuresAsStatus(
+      orderAnswer(
         await client.post(shipmondoPath('/sales_orders/{salesOrderId}/capture', ['salesOrderId', input.salesOrderId]), compact({ amount: input.amount })),
       ),
   }),
@@ -940,6 +975,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     title: 'Refund Payment (Shipmondo)',
     description: `Pay back all or part of a sales order's captured payment through its payment gateway, to the payer the way it was paid. ${CONFIRM}`,
     inputShape: { salesOrderId, amount: paymentAmount },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Refunded payment.',
@@ -947,7 +983,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     functions: ['payment.refund'],
     movesMoney: true,
     handler: async (client, input) =>
-      nestedFailuresAsStatus(
+      orderAnswer(
         await client.post(shipmondoPath('/sales_orders/{salesOrderId}/refund', ['salesOrderId', input.salesOrderId]), compact({ amount: input.amount })),
       ),
   }),
@@ -956,6 +992,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     title: 'Void Payment (Shipmondo)',
     description: `Cancel the authorized, not yet captured payment of a sales order, so the reserved amount is released to the payer. ${CONFIRM}`,
     inputShape: { salesOrderId },
+    outputShape: orderOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Voided payment.',
@@ -964,7 +1001,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     functions: [],
     movesMoney: true,
     handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.post(shipmondoPath('/sales_orders/{salesOrderId}/void', ['salesOrderId', input.salesOrderId]))),
+      orderAnswer(await client.post(shipmondoPath('/sales_orders/{salesOrderId}/void', ['salesOrderId', input.salesOrderId]))),
   }),
 
   // --- Items ---------------------------------------------------------------------------------------------------------

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Text from webshop customers: `list_sales_orders`, `get_sales_order`, `get_shipment` and the tools that change a
+  sales order answer in fixed forms. Notes, names, addresses, delivery instructions, item names and return comments
+  are cleaned, cut to a length per field and grouped under `externalText`; no other field of the answer is passed
+  on. Answers are kept under about 60,000 characters (`truncated: true`). `update_sales_order` with `shipTo` needs
+  `changeDeliveryAddress: true`, and the audit record says `deliveryAddressChanged`.
 - Buying freight: `create_shipment`, `ship_sales_order`, `ship_sales_orders` and `ship_fulfillment` are marked
   `costsMoney` and `movesMoney` in the catalog, give the price in their answer (`create_shipment` asks `POST /quotes`
   first), refuse the same booking within 10 minutes unless `allowDuplicate: true` (held before it is sent, so two
