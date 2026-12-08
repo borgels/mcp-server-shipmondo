@@ -121,7 +121,7 @@ export async function executeTool(
   const { requestId, caller } = normaliseCallContext(context);
   // A batch is audited as one call with its number of rows; the outcome per row goes in the finish record as counts.
   const rows = tool.batch && Array.isArray(input.items) ? input.items.length : undefined;
-  const target = rows === undefined ? auditTarget(input) : { ...auditTarget(input), items: rows };
+  const target = rows === undefined ? auditTarget(input, tool.name) : { ...auditTarget(input, tool.name), items: rows };
   const { redactor } = client;
 
   const policy = checkToolPolicy(tool.name, tool.annotations.readOnlyHint);

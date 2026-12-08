@@ -1,7 +1,7 @@
 // Text written outside Shipmondo (order notes, names, addresses, return comments) comes back only in fixed forms,
 // cleaned and cut to length; answers are kept under a size limit; and a new delivery address needs its own field.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createShipmondoGateway } from '../src/gateway.js';
+import { createShipmondoGateway, shipmondoToolCatalog } from '../src/gateway.js';
 import { capAnswer, EXTERNAL_LIMITS, externalText, MAX_ANSWER_CHARS, MAX_LINES } from '../src/shipmondo/forms.js';
 import { BASE, texts } from './helpers.js';
 
@@ -149,35 +149,55 @@ describe('shipments', () => {
 });
 
 describe('a new delivery address', () => {
-  it('is refused without changeDeliveryAddress, and nothing is sent', async () => {
+  const NEW_ADDRESS = { name: 'Lise Jensen', address1: 'Nyvej 3', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' };
+
+  it('is not taken by update_sales_order, and nothing is sent', async () => {
     const { gw, calls } = recording(() => order(9));
-    const result = await gw.callTool('update_sales_order', {
-      salesOrderId: '9',
-      shipTo: { name: 'Lise Jensen', address1: 'Nyvej 3', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' },
-    });
-    expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toMatch(/changeDeliveryAddress: true.*Nothing was changed/);
+    for (const extra of [{ shipTo: NEW_ADDRESS }, { shipTo: NEW_ADDRESS, changeDeliveryAddress: true }] as Array<Record<string, unknown>>) {
+      const result = await gw.callTool('update_sales_order', { salesOrderId: '9', ...extra });
+      expect(result.isError).toBe(true);
+      expect(texts(result)[0]).toMatch(/Invalid input/);
+    }
     expect(calls).toHaveLength(0);
   });
 
-  it('is sent with changeDeliveryAddress and recorded in the audit as a changed address', async () => {
+  it('is its own tool, which a host can give apart from changing orders', () => {
+    const entry = shipmondoToolCatalog.find(e => e.name === 'update_delivery_address')!;
+    expect(entry.riskLevel).not.toBe('read');
+    expect(entry.upstream).toEqual([{ access: 'write', method: 'PUT', path: '/sales_orders/{salesOrderId}' }]);
+    expect(JSON.stringify(shipmondoToolCatalog.find(e => e.name === 'update_sales_order')!.inputSchema)).not.toMatch(/shipTo|ship_to/);
+  });
+
+  it('is sent by update_delivery_address and recorded in the audit as a changed address', async () => {
     const records: Array<Record<string, any>> = [];
     const { gw, calls } = recording(() => order(9), records);
-    const result = await gw.callTool('update_sales_order', {
-      salesOrderId: '9',
-      shipTo: { name: 'Lise Jensen', address1: 'Nyvej 3', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' },
-      changeDeliveryAddress: true,
-    });
+    const result = await gw.callTool('update_delivery_address', { salesOrderId: '9', shipTo: { ...NEW_ADDRESS, instruction: 'Ved porten' } });
     expect(result.isError).toBeUndefined();
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.body).toMatchObject({ ship_to: { address1: 'Nyvej 3' } });
+    expect(calls[0]).toMatchObject({ method: 'PUT', path: '/sales_orders/9' });
+    expect(calls[0]?.body).toEqual({ ship_to: { name: 'Lise Jensen', address1: 'Nyvej 3', zipcode: '8000', city: 'Aarhus C', country_code: 'DK', instruction: 'Ved porten' } });
     expect(records.some(record => record.target?.deliveryAddressChanged === true)).toBe(true);
   });
 
-  it('is not needed for other changes', async () => {
+  it('is not recorded for other changes, nor for a new order with its address', async () => {
     const records: Array<Record<string, any>> = [];
     const { gw } = recording(() => order(9), records);
     expect((await gw.callTool('update_sales_order', { salesOrderId: '9', orderStatus: 'on_hold' })).isError).toBeUndefined();
+    await gw.callTool('create_sales_order', {
+      orderId: 'T-1',
+      currencyCode: 'DKK',
+      shipTo: NEW_ADDRESS,
+      lines: [{ name: 'Kaffe', quantity: 1, unitPriceExcludingVat: '40.00' }],
+      amountIncludingVat: '50.00',
+      vatAmount: '10.00',
+    });
     expect(records.some(record => record.target?.deliveryAddressChanged)).toBe(false);
+  });
+
+  it('cannot be given to a tool that books from an order', () => {
+    for (const name of ['ship_sales_order', 'ship_sales_orders', 'ship_fulfillment']) {
+      const schema = JSON.stringify(shipmondoToolCatalog.find(e => e.name === name)!.inputSchema);
+      expect(schema, name).not.toMatch(/shipTo|receiver|address/i);
+    }
   });
 });

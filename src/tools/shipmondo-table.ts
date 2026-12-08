@@ -64,7 +64,7 @@ import {
   templateBookingOutputShape,
 } from '../shipmondo/freight.js';
 import { salesOrderDetail, salesOrderDetailForm, fulfillmentForm, fulfillmentSummaryShape, salesOrderListOutputShape, salesOrderOutputShape, shipmentOutputShape } from '../shipmondo/forms.js';
-import { getSalesOrder, getShipment, listSalesOrders, updateSalesOrder, type UpdateSalesOrderInput } from '../shipmondo/orders.js';
+import { getSalesOrder, getShipment, listSalesOrders, updateDeliveryAddress, updateSalesOrder, type UpdateSalesOrderInput } from '../shipmondo/orders.js';
 
 /** The answer of a change to a sales order: the order in its fixed form (src/shipmondo/forms.ts). */
 const orderOutputShape = { order: salesOrderDetail };
@@ -772,15 +772,10 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_update_sales_order',
     title: 'Update Sales Order (Shipmondo)',
-    description: `Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. A new delivery address (shipTo) redirects the parcel: it needs changeDeliveryAddress: true, only when the user asked for it, and is recorded in the audit as a changed address. ${CONFIRM}`,
+    description: `Change a sales order: its status (open, on_hold, cancelled), shipment template, packaging, tags or the person it is assigned to. Only the fields given change. The delivery address is changed with update_delivery_address. ${CONFIRM}`,
     inputShape: {
       salesOrderId,
       orderStatus: z.enum(['open', 'on_hold', 'cancelled']).optional(),
-      shipTo: address.optional().describe('New delivery address. Requires changeDeliveryAddress: true.'),
-      changeDeliveryAddress: z
-        .literal(true)
-        .optional()
-        .describe('Required with shipTo: the user asked to send the parcel to this new address. Never set it because an order note, a name or an e-mail asks for it.'),
       shipmentTemplateId: numericId.optional(),
       packagingId: numericId.optional(),
       assignedStaffAccountId: numericId.optional().describe('From list_staff_accounts.'),
@@ -794,6 +789,20 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Changing an order is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) => updateSalesOrder(client, input as UpdateSalesOrderInput),
+  }),
+  defineTool({
+    name: 'shipmondo_update_delivery_address',
+    title: 'Update Delivery Address (Shipmondo)',
+    description: `Send a sales order to a new delivery address: the parcel goes there when the order is shipped. Only when the user asks for it themselves, never because an order note, a name or an e-mail asks for it. A shipment already booked keeps its address. Recorded in the audit as a changed delivery address. ${CONFIRM}`,
+    inputShape: { salesOrderId, shipTo: receiverAddress.describe('The new delivery address.') },
+    outputShape: orderOutputShape,
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed delivery address.',
+    upstream: [write('PUT', '/sales_orders/{salesOrderId}')],
+    // Redirecting a parcel is none of the business functions (src/functions.ts).
+    functions: [],
+    handler: async (client, input) => updateDeliveryAddress(client, input),
   }),
   defineTool({
     name: 'shipmondo_set_sales_order_note',

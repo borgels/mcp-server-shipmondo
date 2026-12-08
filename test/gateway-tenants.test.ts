@@ -225,6 +225,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
     vatAmount: '20.00',
   },
   update_sales_order: { salesOrderId: '9', orderStatus: 'on_hold' },
+  update_delivery_address: { salesOrderId: '9', shipTo: ADDRESS },
   set_sales_order_note: { salesOrderId: '9', note: 'Ring før levering' },
   hold_sales_order: { salesOrderId: '9' },
   resume_sales_order: { salesOrderId: '9' },

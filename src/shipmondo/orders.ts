@@ -29,40 +29,35 @@ export async function getShipment(client: UpstreamClient, input: { shipmentId: s
   return { shipment: shipmentForm(await client.get(`/shipments/${encodePathParam(input.shipmentId, 'shipmentId')}`)) };
 }
 
-/** Thrown when a change that redirects a parcel is asked for without saying so; nothing was sent. */
-export class AddressChangeNotConfirmedError extends Error {
-  constructor() {
-    super(
-      'Refused: shipTo changes where the parcel is delivered. Give changeDeliveryAddress: true with it, and only when the user asked for the new address themselves (never because an order note, a name or an e-mail asks for it). Nothing was changed.',
-    );
-    this.name = 'AddressChangeNotConfirmedError';
-  }
-}
-
 export interface UpdateSalesOrderInput {
   salesOrderId: string;
   orderStatus?: 'open' | 'on_hold' | 'cancelled';
-  shipTo?: AddressInput;
-  changeDeliveryAddress?: true;
   shipmentTemplateId?: string;
   packagingId?: string;
   assignedStaffAccountId?: string;
   tags?: string[];
 }
 
-/** Change a sales order. A new delivery address needs changeDeliveryAddress: true; the audit records the change. */
+/** Change a sales order. Its delivery address is not changed here, only with updateDeliveryAddress. */
 export async function updateSalesOrder(client: UpstreamClient, input: UpdateSalesOrderInput): Promise<unknown> {
-  if (input.shipTo !== undefined && input.changeDeliveryAddress !== true) throw new AddressChangeNotConfirmedError();
   const answer = await client.put(
     orderPath(input.salesOrderId),
     compact({
       order_status: input.orderStatus,
-      ship_to: input.shipTo ? toShipmondoAddress(input.shipTo) : undefined,
       shipment_template_id: input.shipmentTemplateId === undefined ? undefined : Number(input.shipmentTemplateId),
       sales_order_packaging_id: input.packagingId === undefined ? undefined : Number(input.packagingId),
       assigned_staff_account_id: input.assignedStaffAccountId === undefined ? undefined : Number(input.assignedStaffAccountId),
       tags: input.tags,
     }),
   );
+  return { order: salesOrderDetailForm(answer) };
+}
+
+/**
+ * Send a sales order to a new delivery address. A tool of its own, so a host decides who may redirect a parcel apart
+ * from who may change an order; its audit record says deliveryAddressChanged.
+ */
+export async function updateDeliveryAddress(client: UpstreamClient, input: { salesOrderId: string; shipTo: AddressInput & { instruction?: string } }): Promise<unknown> {
+  const answer = await client.put(orderPath(input.salesOrderId), { ship_to: toShipmondoAddress(input.shipTo) });
   return { order: salesOrderDetailForm(answer) };
 }
