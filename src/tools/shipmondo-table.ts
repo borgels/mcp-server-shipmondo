@@ -66,7 +66,7 @@ import {
   templateBookingOutputShape,
 } from '../shipmondo/freight.js';
 import { salesOrderDetail, salesOrderDetailForm, fulfillmentForm, fulfillmentSummaryShape, salesOrderListOutputShape, salesOrderOutputShape, shipmentOutputShape } from '../shipmondo/forms.js';
-import { endOfDayList, fileOutputShape, shipmentLabels } from '../shipmondo/files.js';
+import { endOfDayList, fileOutputShape, MAX_ORDERS_PER_DOCUMENT_CALL, orderDocuments, proformaInvoice, shipmentLabels } from '../shipmondo/files.js';
 import {
   findOrder,
   findOrderOutputShape,
@@ -223,7 +223,13 @@ const orderLine = z.strictObject({
   unitPriceExcludingVat: decimalAmount.describe('Price per unit excluding VAT, as a decimal string.'),
   vatPercent: z.string().trim().regex(/^(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/).optional().describe('VAT as a fraction, e.g. "0.25".'),
   unitWeightGrams: z.number().int().min(0).max(10_000_000).optional(),
-  lineType: z.enum(['item', 'shipping', 'discount', 'payment_fee', 'gift_card']).optional().describe('Default item.'),
+  lineType: z.enum(['item', 'shipping', 'discount', 'payment_fee', 'gift_card', 'duty']).optional().describe('Default item.'),
+  variantCode: z.string().trim().min(1).max(100).optional().describe("The item's variant, e.g. size or colour."),
+  barcode: z.string().trim().min(1).max(100).optional().describe('Barcode scanned when picking.'),
+  bin: z.string().trim().min(1).max(100).optional().describe('Storage location in the warehouse.'),
+  discountExcludingVat: decimalAmount.optional().describe('Total discount on the line excluding VAT, as a decimal string.'),
+  countryOfOrigin: countryCode.optional().describe('For customs.'),
+  commodityCode: z.string().trim().regex(/^[0-9]{4,12}$/).optional().describe('Customs tariff code, for customs.'),
 });
 
 const itemFields = {
@@ -382,6 +388,54 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     functions: [],
     fileAnswer: true,
     handler: async (client, input) => shipmentLabels(client, input),
+  }),
+  defineTool({
+    name: 'shipmondo_get_proforma_invoice',
+    title: 'Get Proforma Invoice (Shipmondo)',
+    description: 'The proforma invoice (customs paper) of a shipment outside the EU, made from its customs details, attached to the answer as a PDF file to print and send with the parcel.',
+    inputShape: { shipmentId },
+    outputShape: fileOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: false,
+    summary: 'Fetched proforma invoice.',
+    upstream: [read('/shipments/{shipmentId}/proforma_invoices')],
+    functions: [],
+    fileAnswer: true,
+    handler: async (client, input) => proformaInvoice(client, input),
+  }),
+  defineTool({
+    name: 'shipmondo_get_pick_lists',
+    title: 'Get Pick Lists (Shipmondo)',
+    description: 'The pick lists of up to 25 sales orders (what to fetch from which bin), one PDF per order attached to the answer, for the warehouse.',
+    inputShape: {
+      salesOrderIds: z.array(salesOrderId).min(1).max(MAX_ORDERS_PER_DOCUMENT_CALL),
+      format: z.enum(['a4_pdf', '10x19_pdf']).optional().describe('a4_pdf (default) or 10x19_pdf for a label printer.'),
+    },
+    outputShape: fileOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: false,
+    summary: 'Fetched pick lists.',
+    upstream: [read('/pick_lists')],
+    functions: [],
+    fileAnswer: true,
+    handler: async (client, input) => orderDocuments(client, 'pick_list', input),
+  }),
+  defineTool({
+    name: 'shipmondo_get_packing_slips',
+    title: 'Get Packing Slips (Shipmondo)',
+    description: 'The packing slips of up to 25 sales orders (what goes in the parcel, one per fulfillment), attached to the answer as PDF files to print and put in the parcel.',
+    inputShape: {
+      salesOrderIds: z.array(salesOrderId).min(1).max(MAX_ORDERS_PER_DOCUMENT_CALL),
+      format: z.enum(['a4_pdf', '10x19_pdf']).optional().describe('a4_pdf (default) or 10x19_pdf for a label printer.'),
+    },
+    outputShape: fileOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: false,
+    summary: 'Fetched packing slips.',
+    upstream: [read('/packing_slips')],
+    functions: [],
+    fileAnswer: true,
+    handler: async (client, input) => orderDocuments(client, 'packing_slips', input),
   }),
   defineTool({
     name: 'shipmondo_get_end_of_day_list',
@@ -574,7 +628,8 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_find_pickup_points',
     title: 'Find Pickup Points (Shipmondo)',
-    description: "Service points (parcel shops and lockers) of a carrier near an address, with opening hours and distance.",
+    description:
+      "Service points (parcel shops and lockers) near an address, with opening hours and distance. With productCode, only those that product can deliver to (the id to give create_shipment as servicePointId); else all of the carrier's.",
     inputShape: {
       carrierCode,
       countryCode,
@@ -587,18 +642,15 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Found pickup points.',
-    upstream: [read('/pickup_points')],
+    upstream: [read('/pickup_points'), read('/service_point/service_points')],
     functions: [],
-    handler: async (client, input) =>
-      get(client, '/pickup_points', [], {
-        carrier_code: input.carrierCode,
-        country_code: input.countryCode,
-        zipcode: input.zipcode,
-        city: input.city,
-        address: input.address,
-        quantity: input.quantity,
-        product_code: input.productCode,
-      }),
+    handler: async (client, input) => {
+      const where = { country_code: input.countryCode, zipcode: input.zipcode, city: input.city, address: input.address, quantity: input.quantity };
+      // A product decides which service points it can deliver to; /pickup_points only knows the carrier.
+      return input.productCode
+        ? get(client, '/service_point/service_points', [], { ...where, product_code: input.productCode })
+        : get(client, '/pickup_points', [], { ...where, carrier_code: input.carrierCode });
+    },
   }),
 
   // --- Pickups -------------------------------------------------------------------------------------------------------

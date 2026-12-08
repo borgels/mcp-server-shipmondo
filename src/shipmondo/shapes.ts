@@ -110,6 +110,22 @@ export function toShipmondoAddress(value: AddressInput & { instruction?: string 
   });
 }
 
+/** A party of a shipment in Shipmondo's parties model: the address with postal_code and one phone number. */
+export function toShipmondoParty(type: 'sender' | 'receiver', value: AddressInput): Record<string, unknown> {
+  return compact({
+    type,
+    name: value.name,
+    attention: value.attention,
+    address1: value.address1,
+    address2: value.address2,
+    postal_code: value.zipcode,
+    city: value.city,
+    country_code: value.countryCode,
+    email: value.email,
+    phone: value.mobile ?? value.telephone,
+  });
+}
+
 export function toShipmondoParcel(value: ParcelInput): Record<string, unknown> {
   return compact({
     quantity: value.quantity ?? 1,

@@ -86,3 +86,51 @@ export async function endOfDayList(client: UpstreamClient, input: { carrierCode:
   const name = `end-of-day-${input.carrierCode}-${day}.pdf`;
   return { files: [{ uri: `shipmondo://documents/end_of_day/${name}`, name, mimeType: 'application/pdf', blob }] };
 }
+
+/** The proforma invoice (customs paper) of a shipment, one PDF per document Shipmondo gives. */
+export async function proformaInvoice(client: UpstreamClient, input: { shipmentId: string }): Promise<FileAnswer> {
+  const id = encodePathParam(input.shipmentId, 'shipmentId');
+  const answer = await client.get<unknown>(`/shipments/${id}/proforma_invoices`);
+  const rows = Array.isArray(answer) ? answer : [answer];
+  const files: FileAnswer['files'] = [];
+  rows.forEach((row, index) => {
+    const blob = base64((row as Record<string, unknown> | null)?.base64);
+    if (!blob) return;
+    const name = `proforma-${id}-${index + 1}.pdf`;
+    files.push({ uri: `shipmondo://shipments/${id}/proforma_invoices/${name}`, name, mimeType: 'application/pdf', blob });
+  });
+  return { files };
+}
+
+/** The most sales orders whose pick lists or packing slips one call fetches. */
+export const MAX_ORDERS_PER_DOCUMENT_CALL = 25;
+
+/**
+ * The pick lists or packing slips of sales orders, one PDF each. Shipmondo answers one entry per order with its
+ * documents; a packing slip is per fulfillment.
+ */
+export async function orderDocuments(
+  client: UpstreamClient,
+  kind: 'pick_list' | 'packing_slips',
+  input: { salesOrderIds: string[]; format?: 'a4_pdf' | '10x19_pdf' },
+): Promise<FileAnswer> {
+  const ids = [...new Set(input.salesOrderIds)].map(id => encodePathParam(id, 'salesOrderId'));
+  const path = kind === 'pick_list' ? '/pick_lists' : '/packing_slips';
+  const answer = await client.get<unknown>(path, { ids: ids.join(','), output_format: input.format });
+  const files: FileAnswer['files'] = [];
+  for (const entry of Array.isArray(answer) ? answer : []) {
+    const e = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+    const orderId = typeof e.id === 'number' && Number.isSafeInteger(e.id) ? String(e.id) : null;
+    if (!orderId) continue;
+    const documents = Array.isArray(e[kind]) ? (e[kind] as unknown[]) : [];
+    documents.forEach((document, index) => {
+      const d = (typeof document === 'object' && document !== null ? document : {}) as Record<string, unknown>;
+      const blob = base64(d.base64);
+      if (!blob) return;
+      const label = kind === 'pick_list' ? 'pick-list' : 'packing-slip';
+      const name = `${label}-${orderId}-${index + 1}.pdf`;
+      files.push({ uri: `shipmondo://sales_orders/${orderId}/${kind}/${name}`, name, mimeType: 'application/pdf', blob });
+    });
+  }
+  return { files };
+}
