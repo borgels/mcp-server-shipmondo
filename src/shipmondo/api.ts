@@ -5,7 +5,7 @@ import { formatUnknownError, nestedFailuresAsStatus, nestedFailureText } from '.
 import { encodePathParam } from '../path-params.js';
 import type { Page, QueryValue, UpstreamClient } from './client.js';
 import { redactInScope } from './policy.js';
-import { compact, toShipmondoAddress, toShipmondoParcel, type AddressInput, type ParcelInput } from './shapes.js';
+import { compact, toShipmondoAddress, toShipmondoParcel, toShipmondoParty, type AddressInput, type ParcelInput } from './shapes.js';
 
 /**
  * Shipmondo API calls. Thin: build the path from validated input, call the client, return the response, or map it into
@@ -194,8 +194,9 @@ export function shipmentBody(input: CreateShipmentInput): Record<string, unknown
     reference: input.reference,
     contents: input.contents,
     origin_shipment_id: input.originShipmentId === undefined ? undefined : Number(input.originShipmentId),
-    sender: toShipmondoAddress(input.sender),
-    receiver: toShipmondoAddress(input.receiver),
+    // The parties model (the sender and receiver objects are deprecated in Shipmondo's API).
+    parties: [toShipmondoParty('sender', input.sender), toShipmondoParty('receiver', input.receiver)],
+    delivery_details: input.receiver.instruction ? { instruction: input.receiver.instruction } : undefined,
     parcels: input.parcels.map(toShipmondoParcel),
     service_point_id: input.servicePointId,
     automatic_select_service_point: input.automaticServicePoint,
@@ -318,7 +319,13 @@ export interface SalesOrderLineInput {
   unitPriceExcludingVat: string;
   vatPercent?: string;
   unitWeightGrams?: number;
-  lineType?: 'item' | 'shipping' | 'discount' | 'payment_fee' | 'gift_card';
+  lineType?: 'item' | 'shipping' | 'discount' | 'payment_fee' | 'gift_card' | 'duty';
+  variantCode?: string;
+  barcode?: string;
+  bin?: string;
+  discountExcludingVat?: string;
+  countryOfOrigin?: string;
+  commodityCode?: string;
 }
 
 export interface CreateSalesOrderInput {
@@ -355,6 +362,12 @@ export function salesOrderBody(input: CreateSalesOrderInput): Record<string, unk
         vat_percent: line.vatPercent,
         currency_code: input.currencyCode,
         unit_weight: line.unitWeightGrams,
+        item_variant_code: line.variantCode,
+        item_barcode: line.barcode,
+        item_bin: line.bin,
+        discount_amount_excluding_vat: line.discountExcludingVat,
+        country_code_of_origin: line.countryOfOrigin,
+        customs_commodity_code: line.commodityCode,
       }),
     ),
     tags: input.tags,

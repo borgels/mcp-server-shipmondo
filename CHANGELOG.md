@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `create_shipment` (and the return label) books with Shipmondo's `parties` model instead of the deprecated
+  `sender` and `receiver` objects; the receiver's instruction goes in `delivery_details`.
+- New tools: `get_proforma_invoice` (the customs paper of a shipment), `get_pick_lists` and `get_packing_slips` (up
+  to 25 sales orders), all as attached PDF files.
+- `find_pickup_points` with `productCode` asks for the service points that product can deliver to
+  (`/service_point/service_points`); without it, the carrier's (`/pickup_points`).
+- `create_sales_order` lines take `variantCode`, `barcode`, `bin`, `discountExcludingVat`, `countryOfOrigin`,
+  `commodityCode` and the line type `duty`.
 - New tools: `list_unshipped_orders` (the orders still to ship; the server pages through sales orders 25 at a time
   and filters on status and shipped percent itself), `find_order` (by order number, customer e-mail or package
   number: the order, its shipments with tracking links and its returns in one answer) and `create_return_label`

@@ -184,8 +184,10 @@ describe('create_return_label', () => {
     expect(booking).toMatchObject({
       product_code: 'GLSDK_SR',
       origin_shipment_id: 501,
-      sender: { name: 'Lise Jensen', zipcode: '8000', email: 'lise@example.com' },
-      receiver: { name: 'Demo Lager ApS', zipcode: '5000' },
+      parties: [
+        { type: 'sender', name: 'Lise Jensen', postal_code: '8000', email: 'lise@example.com' },
+        { type: 'receiver', name: 'Demo Lager ApS', postal_code: '5000' },
+      ],
       parcels: [{ quantity: 1, weight: 1200 }],
       send_label: { email: 'lise@example.com', name: 'Lise Jensen' },
     });
@@ -249,5 +251,83 @@ describe('labels and documents as files', () => {
     expect(result.content[0]).not.toHaveProperty('blob');
     expect(result.content[1]).toEqual({ type: 'resource', resource: { uri: 'shipmondo://x/label.pdf', mimeType: 'application/pdf', blob: PDF } });
     expect(result.structuredContent).toEqual({ files: [{ name: 'label.pdf', mimeType: 'application/pdf', sizeBytes: 14, uri: 'shipmondo://x/label.pdf' }] });
+  });
+});
+
+describe('customs papers, service points and order lines', () => {
+  const PDF = Buffer.from('%PDF-1.4 proforma').toString('base64');
+
+  it('get_proforma_invoice attaches the customs paper as a PDF', async () => {
+    const { gw, calls } = recording(() => ({ body: [{ base64: PDF, file_format: 'pdf' }] }));
+    const result = await gw.callTool('get_proforma_invoice', { shipmentId: '501' });
+    expect(calls[0]?.path).toBe('/shipments/501/proforma_invoices');
+    expect((result.structuredContent as { files: Array<{ name: string }> }).files[0]?.name).toBe('proforma-501-1.pdf');
+    expect(result.files?.[0]?.resource).toMatchObject({ mimeType: 'application/pdf', blob: PDF });
+  });
+
+  it('find_pickup_points asks for the service points of a product when one is given, else of the carrier', async () => {
+    const { gw, calls } = recording(() => ({ body: [] }));
+    await gw.callTool('find_pickup_points', { carrierCode: 'gls', countryCode: 'DK', zipcode: '8000', productCode: 'GLSDK_SD' });
+    await gw.callTool('find_pickup_points', { carrierCode: 'gls', countryCode: 'DK', zipcode: '8000' });
+    expect(calls.map(c => c.path)).toEqual(['/service_point/service_points', '/pickup_points']);
+    expect(calls[0]?.query.get('product_code')).toBe('GLSDK_SD');
+    expect(calls[0]?.query.has('carrier_code')).toBe(false);
+    expect(calls[1]?.query.get('carrier_code')).toBe('gls');
+  });
+
+  it('create_sales_order sends variant, barcode, bin, discount and customs fields of a line', async () => {
+    const { gw, calls } = recording(() => ({ body: { id: 9 } }));
+    const result = await gw.callTool('create_sales_order', {
+      orderId: 'T-1',
+      currencyCode: 'DKK',
+      shipTo: { name: 'Lise Jensen', address1: 'Skovvej 2', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' },
+      lines: [
+        {
+          name: 'T-shirt',
+          sku: 'TS-1',
+          variantCode: 'M-blue',
+          barcode: '5701234567890',
+          bin: 'A-12',
+          quantity: 2,
+          unitPriceExcludingVat: '100.00',
+          discountExcludingVat: '20.00',
+          countryOfOrigin: 'PT',
+          commodityCode: '610910',
+        },
+      ],
+      amountIncludingVat: '225.00',
+      vatAmount: '45.00',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(calls[0]?.body.order_lines[0]).toMatchObject({
+      item_variant_code: 'M-blue',
+      item_barcode: '5701234567890',
+      item_bin: 'A-12',
+      discount_amount_excluding_vat: '20.00',
+      country_code_of_origin: 'PT',
+      customs_commodity_code: '610910',
+    });
+  });
+});
+
+describe('pick lists and packing slips', () => {
+  const PDF = Buffer.from('%PDF-1.4 list').toString('base64');
+
+  it('get_pick_lists asks for the orders at once and attaches one PDF per order', async () => {
+    const { gw, calls } = recording(() => ({ body: [{ id: 9, pick_list: [{ base64: PDF, file_format: 'pdf' }] }, { id: 10, pick_list: [] }] }));
+    const result = await gw.callTool('get_pick_lists', { salesOrderIds: ['9', '10', '9'] });
+    expect(calls[0]?.path).toBe('/pick_lists');
+    expect(calls[0]?.query.get('ids')).toBe('9,10');
+    expect((result.structuredContent as { files: Array<{ name: string }> }).files.map(f => f.name)).toEqual(['pick-list-9-1.pdf']);
+  });
+
+  it('get_packing_slips attaches each slip, and refuses more than 25 orders', async () => {
+    const { gw, calls } = recording(() => ({ body: [{ id: 9, packing_slips: [{ order_fulfillment_id: 1, base64: PDF }, { order_fulfillment_id: 2, base64: PDF }] }] }));
+    const result = await gw.callTool('get_packing_slips', { salesOrderIds: ['9'], format: '10x19_pdf' });
+    expect(calls[0]?.query.get('output_format')).toBe('10x19_pdf');
+    expect(result.files).toHaveLength(2);
+    const tooMany = await gw.callTool('get_packing_slips', { salesOrderIds: Array.from({ length: 26 }, (_, i) => String(i + 1)) });
+    expect(tooMany.isError).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 });
