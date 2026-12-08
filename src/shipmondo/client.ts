@@ -1,6 +1,7 @@
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
 import { ShipmondoHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
+import { fieldErrorsFrom, fieldErrorsText, MAX_BODY_BYTES, type FieldError } from './field-errors.js';
 
 export interface ShipmondoClientOptions {
   /** API user (the user name of the API credential). When omitted, read from SHIPMONDO_API_USER in `credentialEnv`. */
@@ -307,13 +308,17 @@ export class ShipmondoClient implements UpstreamClient {
       }
 
       if (!response.ok) {
-        // The body is the vendor's text: it is never read into an error, a result or an audit record.
-        await discardBody(response);
+        // The body is the vendor's text. Only a 422 is read, and only its field errors are kept, in a fixed form
+        // (src/shipmondo/field-errors.ts); every other error body is discarded unread. Never in an audit record.
+        const fieldErrors = response.status === 422 ? await readFieldErrors(response, this.redactor) : [];
+        if (response.status !== 422) await discardBody(response);
         throw new ShipmondoHttpError({
           status: response.status,
           url: describeUrl(url),
           retryAfter: response.headers.get('retry-after') ?? undefined,
           requestId: requestIdFrom(response.headers),
+          fieldErrors,
+          fieldErrorsText: fieldErrorsText(fieldErrors),
         });
       }
 
@@ -529,6 +534,24 @@ async function readUpTo(response: Response, limit: number): Promise<{ bytes: Uin
     offset += chunk.byteLength;
   }
   return { bytes, exceeded };
+}
+
+/** The field errors of a 422 body (at most MAX_BODY_BYTES read), or none when it cannot be read or parsed. */
+async function readFieldErrors(response: Response, redactor: SecretRedactor): Promise<FieldError[]> {
+  try {
+    const { bytes } = await readUpTo(response, MAX_BODY_BYTES);
+    const text = new TextDecoder().decode(bytes);
+    let body: unknown;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      return [];
+    }
+    return fieldErrorsFrom(body, value => redactor.redact(value));
+  } catch {
+    await discardBody(response);
+    return [];
+  }
 }
 
 async function discardBody(response: Response): Promise<void> {

@@ -215,6 +215,11 @@ not held to these guarantees.
   code, a redirect's `Location`, a type or field name from the vendor, or
   the message of an error thrown while reading a response. A failure kept
   inside an otherwise returned result is the status or a fixed text as well.
+  One exception, on purpose: a 422 (values Shipmondo did not accept) carries
+  Shipmondo's field errors in a fixed form (`src/shipmondo/field-errors.ts`):
+  at most 10, each a field name in the form of a field and one line of at
+  most 160 characters, redacted and marked as Shipmondo's words. Nothing else
+  of that body is read, and the audit record keeps only the status.
   Errors never quote the key, the configured address or a refused configuration value (a timeout names its limit in milliseconds).
 - **(c) Results go only to the tenant whose key it is.** One gateway
   instance per tenant; every call runs in a scope of its own; nothing about a

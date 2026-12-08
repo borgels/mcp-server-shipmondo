@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A 422 from Shipmondo names the refused fields and Shipmondo's reason for each, in a fixed form (at most 10, one
+  short line each, redacted); nothing else is read from the body, and the audit keeps only the HTTP status.
 - Installation from the tarball on the GitHub release; the README no longer points at npm, where the package is
   not published. `release.yml` attaches the tarball to the release and runs the npm and MCP Registry steps only when
   the repository variable `NPM_PUBLISH` is `true`, so a release no longer fails on npm.
