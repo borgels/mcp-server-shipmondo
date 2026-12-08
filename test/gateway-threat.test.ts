@@ -2,7 +2,7 @@
 // numbers, an error while reading a successful body, failures reported inside a successful body, and a result too
 // deep to serialise naively. Every result must still be valid JSON.
 import { describe, expect, it, vi } from 'vitest';
-import { createExampleGateway } from '../src/gateway.js';
+import { createShipmondoGateway } from '../src/gateway.js';
 import { BASE } from './helpers.js';
 
 const KEY = `tenant"a\\kEy-${'Q7'.repeat(10)}-ZZtop-0123456789`;
@@ -31,12 +31,12 @@ function stub(key: string): typeof fetch {
       case '/items/body-fails':
         // The vendor's text and a piece of the key shorter than six characters.
         return failingBody(`Vendor diagnostic ${key.slice(0, 5)}`);
-      case '/items/nested':
+      case '/sales_orders/103':
         return json({
           metadata: { status: 401, error: `Vendor diagnostic ${key}` },
           failures: [{ status: 403, error: 'Vendor detail' }, { error: 'Vendor text' }],
         });
-      case '/items/nested/history':
+      case '/sales_orders/103/fulfillments':
         return json({ entries: [], failures: [{ status: 500, error: 'Vendor history detail' }] });
       case '/items/deep':
         return new Response(`${'['.repeat(DEEP)}1${']'.repeat(DEEP)}`, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -50,7 +50,7 @@ describe('the threat model, through callTool', () => {
   it('redacts a numeric key in numbers (a piece of it only in records), and the result stays valid JSON', async () => {
     const key = '1234567890123456';
     const records: unknown[] = [];
-    const gw = createExampleGateway({ apiKey: key, baseUrl: BASE, fetchImpl: stub(key), maxAttempts: 1, policy: { audit: r => void records.push(r) } });
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: key, baseUrl: BASE, fetchImpl: stub(key), maxAttempts: 1, policy: { audit: r => void records.push(r) } });
     const result = await gw.callTool('get_item', { itemId: 'numbers' });
     expect(result.isError).toBeUndefined();
     // The number that is only a piece of the key is passed on as it came.
@@ -63,10 +63,10 @@ describe('the threat model, through callTool', () => {
 
   it('turns an error while reading a successful body into a fixed text, for the host and the audit', async () => {
     const records: unknown[] = [];
-    const gw = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1, policy: { audit: r => void records.push(r) } });
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1, policy: { audit: r => void records.push(r) } });
     const result = await gw.callTool('get_item', { itemId: 'body-fails' });
     expect(result.isError).toBe(true);
-    expect(result.content[0]?.text).toBe('The Example API response could not be read.');
+    expect(result.content[0]?.text).toBe('The Shipmondo API response could not be read.');
     for (const value of [result, records]) {
       expect(JSON.stringify(value)).not.toContain('Vendor');
       expect(JSON.stringify(value)).not.toContain(JSON.stringify(KEY.slice(0, 5)).slice(1, -1));
@@ -74,20 +74,20 @@ describe('the threat model, through callTool', () => {
   });
 
   it('reduces failures reported inside a successful body to status-only text', async () => {
-    const gw = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1 });
-    const result = await gw.callTool('get_item', { itemId: 'nested', includeHistory: true });
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1 });
+    const result = await gw.callTool('get_sales_order', { salesOrderId: '103', includeFulfillments: true });
     expect(result.structuredContent).toEqual({
-      item: {
-        metadata: { status: 401, error: 'Example API request failed with HTTP 401' },
-        failures: [{ status: 403, message: 'Example API request failed with HTTP 403' }, { message: 'Example API request failed.' }],
+      order: {
+        metadata: { status: 401, error: 'Shipmondo API request failed with HTTP 401' },
+        failures: [{ status: 403, message: 'Shipmondo API request failed with HTTP 403' }, { message: 'Shipmondo API request failed.' }],
       },
-      history: { entries: [], failures: [{ status: 500, message: 'Example API request failed with HTTP 500' }] },
+      fulfillments: { entries: [], failures: [{ status: 500, message: 'Shipmondo API request failed with HTTP 500' }] },
     });
     expect(JSON.stringify(result)).not.toContain('Vendor');
   });
 
   it('answers a very deep result without exhausting the stack', async () => {
-    const gw = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1, maxResponseBytes: 1_000_000 });
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: stub(KEY), maxAttempts: 1, maxResponseBytes: 1_000_000 });
     const result = await gw.callTool('get_item', { itemId: 'deep' });
     expect(result.isError).toBeUndefined();
     expect(JSON.stringify(result)).toContain('[nested too deep]');
@@ -103,11 +103,11 @@ describe('round 5 of the threat model, through callTool', () => {
 
   it('refuses a key that overlaps the redaction marker, and redacts one that looks like the old marker', async () => {
     for (const apiKey of ['‹redacted›-0123456789', 'my-redacted-value', 'xx-dacted›-yy']) {
-      expect(() => createExampleGateway({ apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
+      expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
     }
     const LOOKALIKE = '[REDACTED]-0123456789';
     const records: unknown[] = [];
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: LOOKALIKE,
       baseUrl: BASE,
       maxAttempts: 1,
@@ -124,25 +124,25 @@ describe('round 5 of the threat model, through callTool', () => {
       metadata: { status: 401, error: 'Vendor diagnostic', message: 'Vendor message', code: 'VENDOR_CODE', detail: { more: 'Vendor' } },
       failures: [{ error: 'Vendor text', hint: 'Vendor hint' }],
     };
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       maxAttempts: 1,
       fetchImpl: async (_input, init) => json(body, init?.method === 'POST' ? 201 : 200),
       policy: { enableWrites: true },
     });
-    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
+    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' })]) {
       expect(result.isError, JSON.stringify(result.content)).toBeUndefined();
       expect(result.structuredContent).toEqual({
-        metadata: { status: 401, error: 'Example API request failed with HTTP 401' },
-        failures: [{ message: 'Example API request failed.' }],
+        metadata: { status: 401, error: 'Shipmondo API request failed with HTTP 401' },
+        failures: [{ message: 'Shipmondo API request failed.' }],
       });
     }
   });
 
   it('gives our own text when the body of a failed response cannot be read', async () => {
     const records: unknown[] = [];
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       maxAttempts: 1,
@@ -159,7 +159,7 @@ describe('round 5 of the threat model, through callTool', () => {
     });
     const result = await gw.callTool('get_item', { itemId: 'x' });
     expect(result.isError).toBe(true);
-    expect(result.content[0]?.text).toMatch(/^Example API request failed with HTTP 500/);
+    expect(result.content[0]?.text).toMatch(/^Shipmondo API request failed with HTTP 500/);
     expect(JSON.stringify([result, records])).not.toContain('Vendor');
   });
 
@@ -170,7 +170,7 @@ describe('round 5 of the threat model, through callTool', () => {
       return true;
     });
     try {
-      const gw = createExampleGateway({
+      const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
         apiKey: KEY,
         baseUrl: BASE,
         maxAttempts: 1,
@@ -200,10 +200,10 @@ describe('round 6 of the threat model', () => {
   }
 
   it('refuses keys that collide with our own texts, without repeating them', () => {
-    for (const apiKey of ['[nested too deep]-0123456789', 'example-mcp-0123456789', 'EXAMPLE_BASE_URL-0123456789']) {
+    for (const apiKey of ['[nested too deep]-0123456789', 'shipmondo-mcp-0123456789', 'SHIPMONDO_BASE_URL-0123456789']) {
       let message = '';
       try {
-        createExampleGateway({ apiKey, baseUrl: BASE });
+        createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl: BASE });
       } catch (error) {
         message = (error as Error).message;
       }
@@ -216,7 +216,7 @@ describe('round 6 of the threat model', () => {
     const HOSTLIKE = 'qz7hn4vb8lw2jx6pz9';
     let message = '';
     try {
-      createExampleGateway({ apiKey: HOSTLIKE, baseUrl: `https://${HOSTLIKE}.vendor.invalid/x?y=${HOSTLIKE}`, policy: {} });
+      createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: HOSTLIKE, baseUrl: `https://${HOSTLIKE}.vendor.invalid/x?y=${HOSTLIKE}`, policy: {} });
     } catch (error) {
       message = (error as Error).message;
     }
@@ -225,7 +225,7 @@ describe('round 6 of the threat model', () => {
   });
 
   it('reduces failures without an error field, by status or in a failure context', async () => {
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       maxAttempts: 1,
@@ -239,15 +239,15 @@ describe('round 6 of the threat model', () => {
     });
     const result = await gw.callTool('get_item', { itemId: 'x' });
     expect(result.structuredContent).toEqual({
-      failures: [{ status: 403, message: 'Example API request failed with HTTP 403' }],
-      metadata: { status: 401, error: 'Example API request failed with HTTP 401' },
-      errors: [{ message: 'Example API request failed.' }],
+      failures: [{ status: 403, message: 'Shipmondo API request failed with HTTP 403' }],
+      metadata: { status: 401, error: 'Shipmondo API request failed with HTTP 401' },
+      errors: [{ message: 'Shipmondo API request failed.' }],
       rows: [{ status: 200, message: 'kept' }],
     });
   });
 
   it('names a network error code only from the fixed list', async () => {
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       maxAttempts: 1,

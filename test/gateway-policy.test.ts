@@ -2,16 +2,16 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createExampleGateway } from '../src/gateway.js';
+import { createShipmondoGateway } from '../src/gateway.js';
 import { BASE, stubFetch, texts } from './helpers.js';
 
 const originalEnv = { ...process.env };
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'example-policy-'));
+  dir = mkdtempSync(join(tmpdir(), 'shipmondo-policy-'));
   for (const name of Object.keys(process.env)) {
-    if (name.startsWith('EXAMPLE_')) {
+    if (name.startsWith('SHIPMONDO_')) {
       delete process.env[name];
     }
   }
@@ -53,22 +53,22 @@ async function envReads(work: () => Promise<void>): Promise<Set<string>> {
 
 describe('instance policy from the host', () => {
   it('reads no policy or audit variable from the environment', async () => {
-    process.env.EXAMPLE_ENABLE_WRITES = 'true';
-    process.env.EXAMPLE_DISABLED_TOOLS = 'get_item';
-    process.env.EXAMPLE_AUDIT_LOG = join(dir, 'audit.jsonl');
-    process.env.EXAMPLE_ALLOW_CUSTOM_BASE_URL = 'true';
+    process.env.SHIPMONDO_ENABLE_WRITES = 'true';
+    process.env.SHIPMONDO_DISABLED_TOOLS = 'get_item';
+    process.env.SHIPMONDO_AUDIT_LOG = join(dir, 'audit.jsonl');
+    process.env.SHIPMONDO_ALLOW_CUSTOM_BASE_URL = 'true';
 
     const reads = await envReads(async () => {
-      const gw = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch, policy: {} });
+      const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch, policy: {} });
       expect(gw.tools.map(tool => tool.name)).toContain('get_item');
       const read = await gw.callTool('get_item', { itemId: 'i1' });
       expect(read.isError).toBeUndefined();
-      const write = await gw.callTool('create_item', { name: 'n' });
+      const write = await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' });
       expect(write.isError).toBe(true);
       expect(texts(write).join(' ')).toMatch(/host has not enabled writes/);
     });
 
-    for (const name of ['EXAMPLE_ENABLE_WRITES', 'EXAMPLE_DISABLED_TOOLS', 'EXAMPLE_AUDIT_LOG', 'EXAMPLE_ALLOW_CUSTOM_BASE_URL']) {
+    for (const name of ['SHIPMONDO_ENABLE_WRITES', 'SHIPMONDO_DISABLED_TOOLS', 'SHIPMONDO_AUDIT_LOG', 'SHIPMONDO_ALLOW_CUSTOM_BASE_URL']) {
       expect(reads.has(name), name).toBe(false);
     }
     expect(existsSync(join(dir, 'audit.jsonl'))).toBe(false);
@@ -76,15 +76,15 @@ describe('instance policy from the host', () => {
 
   it('keeps two instances in one process apart', async () => {
     const fetchImpl = routes() as unknown as typeof fetch;
-    const a = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl, policy: { disabledTools: ['get_item'] } });
-    const b = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl, policy: { enableWrites: true } });
+    const a = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl, policy: { disabledTools: ['get_item'] } });
+    const b = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl, policy: { enableWrites: true } });
 
     expect(a.tools.map(tool => tool.name)).not.toContain('get_item');
     expect(b.tools.map(tool => tool.name)).toContain('get_item');
 
     const [denied, allowed] = await Promise.all([
       a.callTool('get_item', { itemId: 'i1' }),
-      b.callTool('create_item', { name: 'n' }),
+      b.callTool('create_item', { sku: 'SKU-1', name: 'n' }),
     ]);
     expect(denied.isError).toBe(true);
     expect(texts(denied).join(' ')).toMatch(/disabled on this instance/);
@@ -93,7 +93,7 @@ describe('instance policy from the host', () => {
 
   it('sends audit records to the host and refuses a write whose start record is refused', async () => {
     const records: Array<Record<string, unknown>> = [];
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       fetchImpl: routes() as unknown as typeof fetch,
@@ -106,7 +106,7 @@ describe('instance policy from the host', () => {
     ]);
 
     const fetchImpl = routes();
-    const refusing = createExampleGateway({
+    const refusing = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY,
       baseUrl: BASE,
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -117,14 +117,14 @@ describe('instance policy from the host', () => {
         },
       },
     });
-    const write = await refusing.callTool('create_item', { name: 'n' });
+    const write = await refusing.callTool('create_item', { sku: 'SKU-1', name: 'n' });
     expect(write.isError).toBe(true);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects an unclear policy when the instance is created', () => {
     const create = (policy: unknown) => () =>
-      createExampleGateway({ apiKey: KEY, baseUrl: BASE, policy: policy as never });
+      createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, policy: policy as never });
     expect(create({ disabledTools: ['no_such_tool'] })).toThrow(/is not a known tool/);
     expect(create({ enableWrites: 'yes' })).toThrow(/enableWrites/);
     expect(create({ audit: 'file.jsonl' })).toThrow(/audit/);
@@ -132,9 +132,9 @@ describe('instance policy from the host', () => {
   });
 
   it('still uses the environment without a host policy', async () => {
-    process.env.EXAMPLE_ENABLE_WRITES = 'true';
-    const gw = createExampleGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch });
-    const write = await gw.callTool('create_item', { name: 'n' });
+    process.env.SHIPMONDO_ENABLE_WRITES = 'true';
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch });
+    const write = await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' });
     expect(write.isError).toBeUndefined();
   });
 });

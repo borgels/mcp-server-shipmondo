@@ -1,13 +1,14 @@
 import { z } from 'zod/v4';
-import { UNTRUSTED_CONTENT_NOTE } from './example/annotations.js';
-import { ExampleClient, type ExampleClientOptions } from './example/client.js';
+import { UNTRUSTED_CONTENT_NOTE } from './shipmondo/annotations.js';
+import { DEFAULT_BASE_URL, ShipmondoClient, type ShipmondoClientOptions } from './shipmondo/client.js';
+export { DEFAULT_BASE_URL, SANDBOX_BASE_URL } from './shipmondo/client.js';
 import {
   isToolDisabled,
   resolveInstancePolicy,
   runInCallScope,
   TOOL_PREFIX,
   type InstancePolicy,
-} from './example/policy.js';
+} from './shipmondo/policy.js';
 import { ActAsRefusedError, actAsRefusalInForm, normaliseActAs, type ActAs, type ActAsRefusal } from './act-as.js';
 import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata, type Redactor } from './errors.js';
@@ -18,37 +19,37 @@ import { FUNCTIONS_VERSION, type FunctionId } from './functions.js';
 import {
   asBatchOutcome,
   auditRejectedCall,
-  EXAMPLE_TOOLS,
+  SHIPMONDO_TOOLS,
   executeTool,
   findTool,
   validateStartupConfig,
   type CallContext,
   type ToolDefinition,
   type UpstreamOperation,
-} from './tools/example.js';
+} from './tools/shipmondo.js';
 
 /**
  * Embeddable entry point (package export `./gateway`): an embedding host,
  * such as an MCP gateway that does its own per-user authorization, lists
  * `tools` and invokes `callTool`. Tool definitions, input validation,
  * instance policy and audit are shared with the MCP server in
- * src/tools/example.ts.
+ * src/tools/shipmondo.ts.
  *
- * Several gateway instances (for example one per tenant) can run in one
+ * Several gateway instances (for shipmondo one per tenant) can run in one
  * process. Each instance uses only the credentials passed to
- * createExampleGateway (never EXAMPLE_API_KEY or EXAMPLE_BASE_URL from the
+ * createShipmondoGateway (never SHIPMONDO_API_KEY or SHIPMONDO_BASE_URL from the
  * environment) and redacts errors with its own secrets only.
  *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
- * passes `policy`: that instance then reads none of EXAMPLE_ENABLE_WRITES,
- * EXAMPLE_DISABLED_TOOLS, EXAMPLE_AUDIT_LOG or EXAMPLE_ALLOW_CUSTOM_BASE_URL,
+ * passes `policy`: that instance then reads none of SHIPMONDO_ENABLE_WRITES,
+ * SHIPMONDO_DISABLED_TOOLS, SHIPMONDO_AUDIT_LOG or SHIPMONDO_ALLOW_CUSTOM_BASE_URL,
  * so two tenants in one process can have different settings. Without
  * `policy` the instance uses the environment, as the MCP server does. Limits
  * (timeouts, retries) are still read from the environment and apply to every
  * instance.
  */
 
-export type { AuditSink, InstancePolicy } from './example/policy.js';
+export type { AuditSink, InstancePolicy } from './shipmondo/policy.js';
 export { ACT_AS_REFUSALS, ACT_AS_TEXTS } from './act-as.js';
 export { MAX_BATCH_ITEMS } from './batch.js';
 export { FUNCTIONS, FUNCTIONS_VERSION, functionLabelProblems, isFunctionId } from './functions.js';
@@ -155,13 +156,25 @@ export interface GatewayToolCatalogEntry {
    * (`broad`), false unless a tool declares it.
    */
   readonly broad: boolean;
+  /**
+   * True for a change that moves money: capturing, refunding or voiding a sales order's payment through its payment
+   * gateway. No tool chooses who gets the money.
+   */
+  readonly movesMoney: boolean;
+  /** The same as movesMoney, under the name hosts built from the server template read. This server asks for no confirmation. */
+  readonly requiresConfirmation: boolean;
 }
 
-export interface ExampleGatewayOptions extends Omit<ExampleClientOptions, 'apiKey' | 'baseUrl' | 'credentialEnv'> {
-  /** API key of this instance. Required; never read from the environment. */
+export interface ShipmondoGatewayOptions extends Omit<ShipmondoClientOptions, 'apiUser' | 'apiKey' | 'baseUrl' | 'credentialEnv'> {
+  /** API user of this instance (the user name of the API credential). Required; never read from the environment. */
+  apiUser: string;
+  /** API key of this instance (the password of the API credential). Required; never read from the environment. */
   apiKey: string;
-  /** API base URL of this instance. Required; never read from the environment. */
-  baseUrl: string;
+  /**
+   * API base URL of this instance: the production API (the default) or the sandbox (SANDBOX_BASE_URL). Never read
+   * from the environment. Only hosts on shipmondo.com are accepted unless allowCustomBaseUrl is set.
+   */
+  baseUrl?: string;
   /**
    * Instance policy from the host. When given, the instance reads no policy
    * or audit variables from the environment (see InstancePolicy). A host
@@ -228,70 +241,75 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** All tools, as gateway definitions (names without the prefix). */
-export const exampleGatewayTools: GatewayToolDefinition[] = EXAMPLE_TOOLS.map(toGatewayDefinition);
+export const shipmondoGatewayTools: GatewayToolDefinition[] = SHIPMONDO_TOOLS.map(toGatewayDefinition);
 
 /**
  * The tool catalog: every tool with its gateway definition and the upstream
  * requests it may make. Generated from the same tool table as the MCP server
- * and `exampleGatewayTools`, and deeply frozen. Hosts can use it to build
+ * and `shipmondoGatewayTools`, and deeply frozen. Hosts can use it to build
  * their own permission model without creating a gateway instance.
  */
-export const exampleToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
-  EXAMPLE_TOOLS.map(tool => ({
+export const shipmondoToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
+  SHIPMONDO_TOOLS.map(tool => ({
     ...toGatewayDefinition(tool),
     upstream: tool.upstream.map(operation => ({ ...operation })),
     broad: tool.broad === true,
+    movesMoney: tool.movesMoney === true,
+    requiresConfirmation: tool.movesMoney === true,
   })),
 );
 
 /**
  * What the server says about itself for a host that labels and checks tools: the version of the business function
  * list its tools are labelled against (src/functions.ts), and the vendor's API version when it is known (`"v2"`, a
- * date), so a host can see when either has changed. The Example API has no version of its own, so it is null here.
+ * date), so a host can see when either has changed. The Shipmondo API is version 3 (/api/public/v3).
  */
 export interface GatewayServerInfo {
   readonly functionsVersion: number;
   readonly vendorApi: string | null;
 }
 
-export const exampleServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: null });
+export const shipmondoServerInfo: GatewayServerInfo = Object.freeze({ functionsVersion: FUNCTIONS_VERSION, vendorApi: 'v3' });
 
-function requiredCredential(options: ExampleGatewayOptions, name: 'apiKey' | 'baseUrl'): string {
-  const value: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.[name];
+function requiredCredential(options: ShipmondoGatewayOptions, name: 'apiUser' | 'apiKey' | 'baseUrl'): string {
+  const value: unknown = (options as Partial<ShipmondoGatewayOptions> | undefined)?.[name];
+  if (name === 'baseUrl' && value === undefined) return DEFAULT_BASE_URL;
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigError(
-      `createExampleGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
+      `createShipmondoGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
     );
   }
   // Key admission (src/key-admission.ts): printable ASCII of 16 characters or more, sharing no piece with any text of
   // ours. Checked before anything is built from the key; the refusal is a fixed text that holds no piece of it.
-  if (name === 'apiKey' && !admitsKey(value.trim())) {
+  if ((name === 'apiKey' || name === 'apiUser') && !admitsKey(value.trim())) {
     throw new ConfigError(keyRefusedText(value.trim()));
   }
   return value.trim();
 }
 
 /**
- * Create one gateway instance. `apiKey` and `baseUrl` are required and
- * are the only credentials the instance uses; a missing value fails here.
+ * Create one gateway instance. `apiUser` and `apiKey` are required and are the only credentials the instance uses; a
+ * missing value fails here. `baseUrl` defaults to the production API.
  */
-export function createExampleGateway(options: ExampleGatewayOptions) {
+export function createShipmondoGateway(options: ShipmondoGatewayOptions) {
   let apiKey: string | undefined;
   let guard: Redactor | undefined;
   // What the host gave, admitted or not: every error is masked against it.
-  const given: unknown = (options as Partial<ExampleGatewayOptions> | undefined)?.apiKey;
-  const secrets = typeof given === 'string' ? [given, given.trim()] : [];
+  const givenKey: unknown = (options as Partial<ShipmondoGatewayOptions> | undefined)?.apiKey;
+  const givenUser: unknown = (options as Partial<ShipmondoGatewayOptions> | undefined)?.apiUser;
+  const secrets = [givenKey, givenUser].flatMap(given => (typeof given === 'string' ? [given, given.trim()] : []));
   try {
     // Admission first, before a redactor is built from the key.
     apiKey = requiredCredential(options, 'apiKey');
+    const apiUser = requiredCredential(options, 'apiUser');
     // Our own fixed texts, the tool list and a construction error are checked by piece (forRecords): none of them
     // holds text from a caller or from the system.
-    guard = new SecretRedactor().addSecret(apiKey).forRecords;
+    guard = new SecretRedactor().addSecret(apiKey).addSecret(apiUser).forRecords;
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of the key.
     if (leaksSecret(fixedOutputs(), guard)) {
       throw new ConfigError(keyRefusedText(apiKey));
     }
-    const gateway = buildGateway(options, apiKey);
+    const gateway = buildGateway(options, apiUser, apiKey);
     // The tool list leaves the gateway as it is: a key that shares a piece with it is refused.
     if (leaksSecret(gateway.tools, guard)) {
       throw new ConfigError(keyRefusedText(apiKey));
@@ -316,18 +334,19 @@ export function createExampleGateway(options: ExampleGatewayOptions) {
   }
 }
 
-function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
+function buildGateway(options: ShipmondoGatewayOptions, apiUser: string, apiKey: string) {
   const baseUrl = requiredCredential(options, 'baseUrl');
   const { policy: hostPolicy, ...clientOptions } = options;
   const policy =
-    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, EXAMPLE_TOOLS.map(tool => tool.name));
+    hostPolicy === undefined ? undefined : resolveInstancePolicy(hostPolicy, SHIPMONDO_TOOLS.map(tool => tool.name));
   if (policy === undefined) {
     // In a scope of its own: a gateway created from inside another instance's call (its audit sink or its fetch)
     // validates against the environment, never against that instance's policy.
     runInCallScope({}, () => validateStartupConfig());
   }
-  const client = new ExampleClient({
+  const client = new ShipmondoClient({
     ...clientOptions,
+    apiUser,
     apiKey,
     baseUrl,
     credentialEnv: {},
@@ -341,8 +360,8 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
     runInCallScope({ ...(policy ? { policy } : {}), redactor, ...(actAs ? { actAs } : {}) }, work);
 
   return {
-    /** Tools enabled on this instance (the policy's or EXAMPLE_DISABLED_TOOLS' disabled tools are left out). */
-    tools: underPolicy(() => exampleGatewayTools.filter(tool => !isToolDisabled(tool.name))),
+    /** Tools enabled on this instance (the policy's or SHIPMONDO_DISABLED_TOOLS' disabled tools are left out). */
+    tools: underPolicy(() => shipmondoGatewayTools.filter(tool => !isToolDisabled(tool.name))),
     callTool(toolName: string, input: GatewayJsonObject = {}, context?: GatewayCallContext): Promise<GatewayToolResult> {
       // The whole result, text and data (keys included, numbers by their string form), with this instance's secrets
       // redacted: upstream data can echo the key, and so can an error. Redacted first, as data and depth-limited, and
@@ -389,7 +408,7 @@ function buildGateway(options: ExampleGatewayOptions, apiKey: string) {
       const tool = name ? findTool(`${TOOL_PREFIX}${stripPrefix(name)}`) : undefined;
       if (!tool) {
         // Redacted before it is cut short: a cut key would no longer match the redactor.
-        const reason = `Unsupported Example gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
+        const reason = `Unsupported Shipmondo gateway tool: ${redactor.redact(String(toolName)).slice(0, 100)}`;
         await auditRejectedCall(String(toolName), input, reason, context);
         return errorResult(redactor.redact(reason));
       }
@@ -426,8 +445,8 @@ function actAsRefused(refusal: ActAsRefusal): GatewayToolResult {
   return { ...errorResult(new ActAsRefusedError(refusal).message), actAsRefused: refusal };
 }
 
-/** One gateway instance, as returned by createExampleGateway. */
-export type ExampleGateway = ReturnType<typeof createExampleGateway>;
+/** One gateway instance, as returned by createShipmondoGateway. */
+export type ShipmondoGateway = ReturnType<typeof createShipmondoGateway>;
 
 /** The data as it came; callTool redacts it and only then copies it as JSON. */
 function jsonResult(text: string, structuredContent: unknown): GatewayToolResult {
