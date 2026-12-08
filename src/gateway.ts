@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { FREIGHT_GUARDS, freightBookingKeys as freightKeys } from './shipmondo/freight.js';
 import { UNTRUSTED_CONTENT_NOTE } from './shipmondo/annotations.js';
 import { DEFAULT_BASE_URL, ShipmondoClient, type ShipmondoClientOptions } from './shipmondo/client.js';
 export { DEFAULT_BASE_URL, SANDBOX_BASE_URL } from './shipmondo/client.js';
@@ -158,11 +159,18 @@ export interface GatewayToolCatalogEntry {
   readonly broad: boolean;
   /**
    * True for a change that moves money: capturing, refunding or voiding a sales order's payment through its payment
-   * gateway. No tool chooses who gets the money.
+   * gateway, and every booking that buys freight (costsMoney). No tool chooses who gets the money.
    */
   readonly movesMoney: boolean;
   /** The same as movesMoney, under the name hosts built from the server template read. This server asks for no confirmation. */
   readonly requiresConfirmation: boolean;
+  /**
+   * True for a change that buys freight (booking a shipment): paid from the account's balance or invoiced by
+   * Shipmondo. Such a tool is also movesMoney, gives the price in its answer, refuses a repeated booking within 10
+   * minutes unless the call says allowDuplicate, and an account books at most 25 shipments of at most 10 parcels per
+   * 10 minutes. These guards are held per process only: see shipmondoFreightGuards and freightBookingKeys.
+   */
+  readonly costsMoney: boolean;
 }
 
 export interface ShipmondoGatewayOptions extends Omit<ShipmondoClientOptions, 'apiUser' | 'apiKey' | 'baseUrl' | 'credentialEnv'> {
@@ -256,6 +264,7 @@ export const shipmondoToolCatalog: readonly GatewayToolCatalogEntry[] = deepFree
     broad: tool.broad === true,
     movesMoney: tool.movesMoney === true,
     requiresConfirmation: tool.movesMoney === true,
+    costsMoney: tool.costsMoney === true,
   })),
 );
 
@@ -493,4 +502,20 @@ function withFailureInForm(result: GatewayToolResult): GatewayToolResult {
   if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return rest;
   const requestId = vendorRequestId(failure.requestId);
   return { ...rest, failure: requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId } };
+}
+
+/**
+ * The freight guards this server holds, per process only: the duplicate window, the bookings an account may make per
+ * window, and the limits per call and per shipment. A host that runs several processes (or several hosts) holds them
+ * across processes itself, with the keys from freightBookingKeys kept per tenant.
+ */
+export const shipmondoFreightGuards = FREIGHT_GUARDS;
+
+/**
+ * The keys of the bookings a call would make (SHA-256 hex, one per shipment; a batch one per row), or none for a tool
+ * that books nothing. Equal bookings give equal keys; the tenant is not part of the key, so a host keeps them per
+ * tenant. With or without the shipmondo_ prefix.
+ */
+export function freightBookingKeys(toolName: string, input: GatewayJsonObject): string[] {
+  return freightKeys(toolName, input as Record<string, unknown>);
 }

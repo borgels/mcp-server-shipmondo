@@ -37,6 +37,9 @@ function recording(answer: (call: Call) => { status?: number; body?: unknown }) 
   return { gw, calls };
 }
 
+/** The booking request among the calls (the price quote comes first). */
+const shipmentCall = (calls: Call[]) => calls.find(c => c.method === 'POST' && c.url === `${BASE}/shipments`);
+
 const ADDRESS = { name: 'Demo Lager ApS', address1: 'Industrivej 1', zipcode: '5000', city: 'Odense C', countryCode: 'DK' };
 
 describe('create_shipment', () => {
@@ -50,12 +53,12 @@ describe('create_shipment', () => {
       parcels: [{ weightGrams: 1500, quantity: 2, content: 'Kaffe' }],
       servicePointId: '96112',
       reference: 'Ordre 1042',
-      labelFormat: '10x19_pdf',
     });
     expect(result.isError).toBeUndefined();
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ method: 'POST', url: `${BASE}/shipments` });
-    expect(calls[0]?.body).toEqual({
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ method: 'POST', url: `${BASE}/quotes` });
+    expect(calls[1]).toMatchObject({ method: 'POST', url: `${BASE}/shipments` });
+    expect(calls[1]?.body).toEqual({
       own_agreement: false,
       product_code: 'GLSDK_SD',
       service_codes: 'EMAIL_NT,SMS_NT',
@@ -72,7 +75,6 @@ describe('create_shipment', () => {
       },
       parcels: [{ quantity: 2, weight: 1500, content: 'Kaffe' }],
       service_point_id: '96112',
-      label_format: '10x19_pdf',
     });
   });
 
@@ -139,19 +141,27 @@ describe('send_label', () => {
       parcels: [{ weightGrams: 1 }],
       sendLabelToReceiver: true,
     });
-    expect((calls[0]?.body as Record<string, unknown>).send_label).toEqual({ name: 'Lise Jensen', email: 'lise@example.test', label_format: 'a4_pdf' });
+    expect((shipmentCall(calls)?.body as Record<string, unknown>).send_label).toEqual({ name: 'Lise Jensen', email: 'lise@example.test', label_format: 'a4_pdf' });
   });
 
   it('sends nothing without the e-mail', async () => {
     const { gw, calls } = recording(() => ({ body: { id: 1 } }));
     await gw.callTool('create_shipment', { productCode: 'GLSDK_SD', sender: ADDRESS, receiver: ADDRESS, parcels: [{ weightGrams: 1 }], sendLabelToReceiver: true });
-    expect(calls[0]?.body).not.toHaveProperty('send_label');
+    expect(shipmentCall(calls)?.body).not.toHaveProperty('send_label');
   });
 });
 
 describe('the catalog', () => {
-  it('marks exactly the payment gateway changes as moving money', () => {
-    expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual(['capture_payment', 'refund_payment', 'void_payment']);
+  it('marks exactly the payment gateway changes and the freight bookings as moving money', () => {
+    expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual([
+      'capture_payment',
+      'create_shipment',
+      'refund_payment',
+      'ship_fulfillment',
+      'ship_sales_order',
+      'ship_sales_orders',
+      'void_payment',
+    ]);
     for (const entry of shipmondoToolCatalog) expect(entry.requiresConfirmation).toBe(entry.movesMoney);
   });
 

@@ -79,7 +79,7 @@ export async function getBalance(client: UpstreamClient): Promise<unknown> {
   return { amount: amountString(balance?.amount), currencyCode: str(balance?.currency_code), updatedAt: str(balance?.updated_at) };
 }
 
-const shipmentSummary = z.strictObject({
+export const shipmentSummary = z.strictObject({
   id: z.string().nullable(),
   createdAt: z.string().nullable(),
   carrierCode: z.string().nullable(),
@@ -169,7 +169,6 @@ export interface CreateShipmentInput {
   reference?: string;
   contents?: string;
   originShipmentId?: string;
-  labelFormat?: string;
   sendLabelToReceiver?: boolean;
   pickupDate?: string;
   customs?: {
@@ -194,7 +193,6 @@ export function shipmentBody(input: CreateShipmentInput): Record<string, unknown
     parcels: input.parcels.map(toShipmondoParcel),
     service_point_id: input.servicePointId,
     automatic_select_service_point: input.automaticServicePoint,
-    label_format: input.labelFormat,
     // The label goes only to the receiver's own e-mail on the shipment, never to a free address.
     send_label:
       input.sendLabelToReceiver && input.receiver.email
@@ -221,13 +219,15 @@ export function shipmentBody(input: CreateShipmentInput): Record<string, unknown
   });
 }
 
-export async function createShipment(client: UpstreamClient, input: CreateShipmentInput): Promise<unknown> {
-  return nestedFailuresAsStatus(await client.post('/shipments', shipmentBody(input)));
-}
-
 export async function quote(
   client: UpstreamClient,
-  input: { sender: Record<string, string | undefined>; receiver: Record<string, string | undefined>; parcels: ParcelInput[] },
+  input: {
+    sender: Record<string, string | undefined>;
+    receiver: Record<string, string | undefined>;
+    parcels: ParcelInput[];
+    productCode?: string;
+    serviceCodes?: string;
+  },
 ): Promise<unknown> {
   const where = (a: Record<string, string | undefined>) =>
     compact({ address1: a.address1, address2: a.address2, zipcode: a.zipcode, city: a.city, country_code: a.countryCode });
@@ -235,7 +235,14 @@ export async function quote(
     const { content: _content, ...rest } = toShipmondoParcel(p) as Record<string, unknown>;
     return compact({ ...rest, description: p.content });
   });
-  return nestedFailuresAsStatus(await client.post('/quotes/list', { sender: where(input.sender), receiver: where(input.receiver), parcels }));
+  const places = { sender: where(input.sender), receiver: where(input.receiver), parcels };
+  if (input.productCode !== undefined) {
+    // The exact price of one product (POST /quotes), as the booking would be charged.
+    return nestedFailuresAsStatus(
+      await client.post('/quotes', compact({ product_code: input.productCode, service_codes: input.serviceCodes ?? '', ...places })),
+    );
+  }
+  return nestedFailuresAsStatus(await client.post('/quotes/list', places));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -336,17 +343,6 @@ export function salesOrderBody(input: CreateSalesOrderInput): Record<string, unk
 
 /** Our text for a row's error, redacted with the call's redactor. */
 const describeError = (error: unknown): string => redactInScope(formatUnknownError(error));
-
-/** Ship many sales orders at once, one request per order, through each order's shipment template. */
-export async function shipSalesOrders(client: UpstreamClient, input: { items: Array<{ salesOrderId: string }> }): Promise<BatchOutcome> {
-  return runBatch(input.items, {
-    check: (item, index) =>
-      input.items.findIndex(other => other.salesOrderId === item.salesOrderId) !== index ? 'the same sales order as an earlier row' : undefined,
-    sendOne: item =>
-      rowWrite(client.post(path('/sales_orders/{salesOrderId}/create_shipment', ['salesOrderId', item.salesOrderId]))).then(nestedFailuresAsStatus),
-    describeError,
-  });
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Items
