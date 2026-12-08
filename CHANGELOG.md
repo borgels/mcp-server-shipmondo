@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `delete_sales_order` also refuses an order from a webshop (only one made with `create_sales_order` can be deleted),
+  an order that is not open, held or cancelled, and an order whose answer lacks `shipped_percent`.
 - Text from webshop customers: `list_sales_orders`, `get_sales_order`, `get_shipment` and the tools that change a
   sales order answer in fixed forms. Notes, names, addresses, delivery instructions, item names and return comments
   are cleaned, cut to a length per field and grouped under `externalText`; no other field of the answer is passed

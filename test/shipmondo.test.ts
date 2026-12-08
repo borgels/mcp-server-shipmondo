@@ -92,11 +92,30 @@ describe('create_shipment', () => {
   });
 });
 
+// An order created through the API that nothing has happened to.
+const DELETABLE = {
+  id: 9,
+  source_name: 'API',
+  order_status: 'open',
+  fulfillment_status: 'unfulfilled',
+  shipped_percent: 0,
+  payment_status: null,
+  order_fulfillments: [],
+};
+
 describe('delete_sales_order', () => {
+  for (const status of ['on_hold', 'cancelled']) {
+    it(`deletes an order that is ${status}`, async () => {
+      const { gw, calls } = recording(call => (call.method === 'GET' ? { body: { ...DELETABLE, order_status: status } } : { status: 204 }));
+      expect((await gw.callTool('delete_sales_order', { salesOrderId: '9' })).isError).toBeUndefined();
+      expect(calls.map(c => c.method)).toEqual(['GET', 'DELETE']);
+    });
+  }
+
   it('reads the order and deletes it when nothing has happened to it', async () => {
     const { gw, calls } = recording(call =>
       call.method === 'GET'
-        ? { body: { id: 9, fulfillment_status: 'unfulfilled', shipped_percent: 0, payment_status: null, order_fulfillments: [] } }
+        ? { body: DELETABLE }
         : { status: 204 },
     );
     const result = await gw.callTool('delete_sales_order', { salesOrderId: '9' });
@@ -119,6 +138,24 @@ describe('delete_sales_order', () => {
       const result = await gw.callTool('delete_sales_order', { salesOrderId: '9' });
       expect(result.isError).toBe(true);
       expect(texts(result)[0]).toContain('Refused: the sales order was not deleted');
+      expect(calls.every(c => c.method === 'GET')).toBe(true);
+    });
+  }
+
+  for (const [what, change, reason] of [
+    ['from a webshop', { source_name: 'Demo Webshop' }, /came from a webshop/],
+    ['without a source', { source_name: undefined }, /came from a webshop/],
+    ['being processed', { order_status: 'processing' }, /being handled or has been sent/],
+    ['packed', { order_status: 'packed' }, /being handled or has been sent/],
+    ['sent', { order_status: 'sent' }, /being handled or has been sent/],
+    ['without a status', { order_status: undefined }, /being handled or has been sent/],
+    ['without shipped_percent', { shipped_percent: undefined }, /has been shipped, or that could not be read/],
+  ] as const) {
+    it(`refuses an otherwise untouched order ${what}`, async () => {
+      const { gw, calls } = recording(() => ({ body: { ...DELETABLE, ...change } }));
+      const result = await gw.callTool('delete_sales_order', { salesOrderId: '9' });
+      expect(result.isError).toBe(true);
+      expect(texts(result)[0]).toMatch(reason);
       expect(calls.every(c => c.method === 'GET')).toBe(true);
     });
   }
