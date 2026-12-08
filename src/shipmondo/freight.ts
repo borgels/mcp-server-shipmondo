@@ -167,6 +167,8 @@ export function bookingParts(toolName: string, input: Record<string, unknown>): 
       const receiver = object(input.receiver);
       return [['shipment', receiver.name, receiver.address1, receiver.zipcode, receiver.countryCode, input.reference ?? '', input.originShipmentId ?? '', input.productCode]];
     }
+    case 'create_return_label':
+      return [['return', input.shipmentId, input.productCode]];
     case 'ship_sales_order':
       return [['sales_order', input.salesOrderId]];
     case 'ship_fulfillment':
@@ -261,13 +263,15 @@ export async function bookShipment(client: UpstreamClient, input: CreateShipment
     throw new FreightLimitError(`a shipment takes at most ${MAX_PARCELS_PER_SHIPMENT} parcels per call, not ${parcels}.`);
   }
   const [parts] = bookingParts('create_shipment', input as unknown as Record<string, unknown>);
-  return guarded(client, parts!, 'the same shipment (same receiver, reference and product)', input.allowDuplicate, async () => {
-    // The price is asked first; a quote that fails does not stop the booking, it is only missing from the answer.
-    const quote = await client.post('/quotes', quoteBody(input)).then(quoteForm, () => null);
-    const { allowDuplicate: _allow, ...booking } = input;
-    const shipment = await client.post('/shipments', shipmentBody(booking));
-    return { booked: true, shipment: summariseShipment(shipment), quote, costNote: COST_NOTE };
-  });
+  const { allowDuplicate, ...booking } = input;
+  return guarded(client, parts!, 'the same shipment (same receiver, reference and product)', allowDuplicate, () => quoteAndBook(client, booking));
+}
+
+/** The exact price first, then the booking. A quote that fails does not stop the booking; it is only missing. */
+async function quoteAndBook(client: UpstreamClient, booking: CreateShipmentInput) {
+  const quote = await client.post('/quotes', quoteBody(booking)).then(quoteForm, () => null);
+  const shipment = await client.post('/shipments', shipmentBody(booking));
+  return { booked: true as const, shipment: summariseShipment(shipment), quote, costNote: COST_NOTE };
 }
 
 /** Each shipment a sales order or fulfillment has, newest first, read back for its price. A failed read is noted. */
@@ -378,3 +382,91 @@ export async function cancelShipment(client: UpstreamClient, input: { shipmentId
         : 'Shipmondo did not say whether the freight was refunded; check the balance movements (list_balance_movements).';
   return { cancelled, cancelledAtCarrier: flag(answer?.cancelled_at_carrier), refunded, refundNote };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Return labels
+
+/** Thrown when a return label cannot be made from the original shipment; nothing was booked. */
+export class ReturnNotPossibleError extends Error {
+  constructor(reason: string) {
+    super(`Refused: no return label was made, because ${reason}. Nothing was booked.`);
+    this.name = 'ReturnNotPossibleError';
+  }
+}
+
+type Party = Record<string, unknown>;
+const object = (value: unknown): Party => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Party) : {});
+const text = (value: unknown, max: number): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return clean ? clean.slice(0, max) : undefined;
+};
+
+/** A party of a shipment (from `parties`, else the older field) as an address to book with; null when incomplete. */
+function partyAddress(shipment: Party, type: 'sender' | 'receiver') {
+  const parties = Array.isArray(shipment.parties) ? shipment.parties.map(object) : [];
+  const p = parties.find(party => party.type === type) ?? object(shipment[type]);
+  const countryCode = typeof p.country_code === 'string' && /^[A-Z]{2}$/.test(p.country_code) ? p.country_code : undefined;
+  const email = text(p.email, 200);
+  const address = {
+    name: text(p.name, 100),
+    attention: text(p.attention, 100),
+    address1: text(p.address1, 100),
+    address2: text(p.address2, 100),
+    zipcode: text(p.zipcode ?? p.postal_code, 20),
+    city: text(p.city, 60),
+    countryCode,
+    email: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : undefined,
+    mobile: text(p.mobile ?? p.phone, 30),
+  };
+  if (!address.name || !address.address1 || !address.zipcode || !address.city || !address.countryCode) return null;
+  return compact(address) as CreateShipmentInput['sender'];
+}
+
+/**
+ * Book a return label for a shipment: the customer (the original receiver) is the sender, the original sender is the
+ * receiver, and the label is e-mailed to the customer's own e-mail on the shipment (never to a free address). Booked
+ * like create_shipment: the exact price first, under the duplicate guard and the parcel limit.
+ */
+export async function createReturnLabel(
+  client: UpstreamClient,
+  input: { shipmentId: string; productCode: string; parcels?: CreateShipmentInput['parcels']; servicePointId?: string; emailCustomer?: boolean; allowDuplicate?: boolean },
+): Promise<unknown> {
+  const original = object(await client.get(`/shipments/${encodePathParam(input.shipmentId, 'shipmentId')}`));
+  const customer = partyAddress(original, 'receiver');
+  const shop = partyAddress(original, 'sender');
+  if (!customer || !shop) throw new ReturnNotPossibleError("the original shipment's sender or receiver address could not be read");
+  const emailCustomer = input.emailCustomer !== false;
+  if (emailCustomer && !customer.email) {
+    throw new ReturnNotPossibleError('the customer has no e-mail on the original shipment; give emailCustomer: false and send the label yourself');
+  }
+  const parcels =
+    input.parcels ??
+    (Array.isArray(original.parcels) ? original.parcels.map(object) : [])
+      .map(p => ({ quantity: typeof p.quantity === 'number' ? p.quantity : 1, weightGrams: typeof p.weight === 'number' ? p.weight : 0 }))
+      .filter(p => p.weightGrams > 0);
+  if (parcels.length === 0) throw new ReturnNotPossibleError('the parcels of the original shipment could not be read; give parcels');
+  const parcelTotal = parcelCount(parcels);
+  if (parcelTotal > MAX_PARCELS_PER_SHIPMENT) {
+    throw new FreightLimitError(`a shipment takes at most ${MAX_PARCELS_PER_SHIPMENT} parcels per call, not ${parcelTotal}.`);
+  }
+  const [parts] = bookingParts('create_return_label', input);
+  const booked = await guarded(client, parts!, 'a return of this shipment with this product', input.allowDuplicate, () =>
+    quoteAndBook(client, {
+      productCode: input.productCode,
+      sender: customer,
+      receiver: shop,
+      parcels,
+      originShipmentId: input.shipmentId,
+      servicePointId: input.servicePointId,
+      reference: text(original.reference, 30),
+      sendLabelToSender: emailCustomer,
+    }),
+  );
+  return { ...booked, labelEmailedTo: emailCustomer ? 'customer' : null };
+}
+
+export const returnLabelOutputShape = {
+  ...bookingOutputShape,
+  labelEmailedTo: z.literal('customer').nullable().describe("Set when the label was e-mailed to the customer's own e-mail on the original shipment."),
+};

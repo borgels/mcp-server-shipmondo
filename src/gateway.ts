@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { FREIGHT_GUARDS, freightBookingKeys as freightKeys } from './shipmondo/freight.js';
+import { splitFiles } from './shipmondo/files.js';
 import { UNTRUSTED_CONTENT_NOTE } from './shipmondo/annotations.js';
 import { DEFAULT_BASE_URL, ShipmondoClient, type ShipmondoClientOptions } from './shipmondo/client.js';
 export { DEFAULT_BASE_URL, SANDBOX_BASE_URL } from './shipmondo/client.js';
@@ -108,8 +109,19 @@ export interface GatewayToolDefinition {
  */
 export type GatewayFailure = FailureMetadata;
 
+/** A file attached to a result (a label or a document), as an MCP embedded resource with base64 content. */
+export interface GatewayFileContent {
+  type: 'resource';
+  resource: { uri: string; mimeType: string; blob: string };
+}
+
 export interface GatewayToolResult {
   content: Array<{ type: 'text'; text: string }>;
+  /**
+   * On a tool that answers files (labels, documents): one MCP embedded resource per file, which the host passes on
+   * after the text content. `structuredContent` then only names the files; the base64 is never in the text.
+   */
+  files?: GatewayFileContent[];
   structuredContent?: GatewayJsonValue;
   isError?: boolean;
   /** On an error result from the upstream API only: its HTTP status and request id (see GatewayFailure). */
@@ -435,6 +447,9 @@ function buildGateway(options: ShipmondoGatewayOptions, apiUser: string, apiKey:
       const text = tool.returnsUpstreamContent ? `${summary} ${UNTRUSTED_CONTENT_NOTE}` : summary;
       // A batch in which every row certainly failed is an error, with its outcome per row kept for the host's log.
       if (batch && batchChangedNothing(batch)) return { ...jsonResult(text, data), isError: true };
+      // A file tool: the data names the files, and each file follows the text as a resource (src/shipmondo/files.ts).
+      const files = tool.fileAnswer ? splitFiles(data) : null;
+      if (files) return { ...jsonResult(text, files.data), files: files.blocks };
       return jsonResult(text, data);
     } catch (error) {
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);

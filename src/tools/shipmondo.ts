@@ -8,6 +8,7 @@ import { batchChangedNothing, batchSummary, type BatchOutcome } from '../batch.j
 import { checkInputPolicy, checkToolPolicy, isToolDisabled, redactInScope, runInCallScope, validatePolicyConfig } from '../shipmondo/policy.js';
 import { SHIPMONDO_TOOLS, type ToolDefinition } from './shipmondo-table.js';
 import { capAnswer } from '../shipmondo/forms.js';
+import { splitFiles, type FileBlock } from '../shipmondo/files.js';
 
 export { SHIPMONDO_TOOLS } from './shipmondo-table.js';
 export type { ToolDefinition, UpstreamOperation } from './shipmondo-table.js';
@@ -216,8 +217,12 @@ export const OUTPUT_NOT_IN_FORM_NOTE =
  * only, because a client that has the form refuses a successful answer without structuredContent (and so does the
  * SDK's own server).
  */
-export function mcpToolResult(tool: ToolDefinition, data: unknown) {
-  const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
+export function mcpToolResult(tool: ToolDefinition, answer: unknown) {
+  // A file tool: the data names the files, and each file follows as an embedded resource (src/shipmondo/files.ts).
+  const files = tool.fileAnswer ? splitFiles(answer) : null;
+  const data = files ? files.data : answer;
+  const content: Array<{ type: 'text'; text: string } | FileBlock> = [{ type: 'text', text: compactJson(data) }];
+  if (files) content.push(...files.blocks);
   // A batch says first what happened to its rows (src/batch.ts). It is an error only when every row certainly failed.
   const batch = asBatchOutcome(tool, data);
   if (batch) {
