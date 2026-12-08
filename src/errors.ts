@@ -232,10 +232,24 @@ export class ShipmondoHttpError extends Error {
   readonly retryAfter?: string;
   /** The vendor's own id for the request, when a response header gives one as a UUID or hex id. */
   readonly requestId?: string;
+  /**
+   * On a 422 only: the fields Shipmondo refused and why, in the fixed form of src/shipmondo/field-errors.ts (already
+   * redacted and shortened). Part of the message; never in an audit record.
+   */
+  readonly fieldErrors?: ReadonlyArray<{ readonly field: string | null; readonly problem: string }>;
 
-  constructor(input: { status: number; url: string; retryAfter?: string; requestId?: string }) {
-    super(httpErrorMessage(input.status, input.retryAfter));
+  constructor(input: {
+    status: number;
+    url: string;
+    retryAfter?: string;
+    requestId?: string;
+    fieldErrors?: ReadonlyArray<{ readonly field: string | null; readonly problem: string }>;
+    /** One line naming the field errors, appended to the message. */
+    fieldErrorsText?: string;
+  }) {
+    super([httpErrorMessage(input.status, input.retryAfter), input.fieldErrorsText].filter(Boolean).join(' | '));
     this.name = 'ShipmondoHttpError';
+    if (input.fieldErrors && input.fieldErrors.length > 0) this.fieldErrors = input.fieldErrors;
     this.status = input.status;
     this.url = describeUrl(input.url);
     const retryMs = parseRetryAfterMs(input.retryAfter);
