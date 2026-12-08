@@ -8,50 +8,5 @@
     "source": "github"
   },
   "version": "0.1.0",
-  "packages": [
-    {
-      "registryType": "npm",
-      "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "mcp-server-shipmondo",
-      "version": "0.1.0",
-      "runtimeHint": "npx",
-      "transport": {
-        "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "SHIPMONDO_API_USER",
-          "description": "API user from Shipmondo (Settings > Integrations > API).",
-          "isRequired": true,
-          "isSecret": true
-        },
-        {
-          "name": "SHIPMONDO_API_KEY",
-          "description": "API key from Shipmondo (Settings > Integrations > API).",
-          "isRequired": true,
-          "isSecret": true
-        },
-        {
-          "name": "SHIPMONDO_BASE_URL",
-          "description": "Base URL of the Shipmondo API (production by default; the sandbox is https://sandbox.shipmondo.com/api/public/v3).",
-          "default": "https://app.shipmondo.com/api/public/v3"
-        },
-        {
-          "name": "SHIPMONDO_ENABLE_WRITES",
-          "description": "Enable the write tools.",
-          "format": "boolean",
-          "default": "false"
-        },
-        {
-          "name": "SHIPMONDO_DISABLED_TOOLS",
-          "description": "Comma-separated tool names to disable."
-        },
-        {
-          "name": "SHIPMONDO_AUDIT_LOG",
-          "description": "Path of the JSONL audit log. Write tools refuse to run if it cannot be written.",
-          "format": "filepath"
-        }
-      ]
-    }
-  ]
+  "websiteUrl": "https://github.com/borgels/mcp-server-shipmondo#quick-start"
 }

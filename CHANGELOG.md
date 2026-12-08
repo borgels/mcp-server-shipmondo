@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
+  release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
+  repository variable `NPM_PUBLISH` is `true`.
+
 ## 0.1.0
 
 - First version for the Shipmondo API v3 (HTTP Basic with the API user and key; production by default, sandbox
