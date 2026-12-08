@@ -163,6 +163,13 @@ export interface GatewayToolCatalogEntry {
   readonly movesMoney: boolean;
   /** The same as movesMoney, under the name hosts built from the server template read. This server asks for no confirmation. */
   readonly requiresConfirmation: boolean;
+  /**
+   * True for a change that buys freight (booking a shipment): paid from the account's balance or invoiced by
+   * Shipmondo. Such a tool gives the price in its answer, refuses a repeated booking within 10 minutes unless the call
+   * says allowDuplicate, and books at most 25 shipments of at most 10 parcels per call. Not movesMoney: it pays the
+   * carrier for a service, through Shipmondo, and chooses no payee.
+   */
+  readonly costsMoney: boolean;
 }
 
 export interface ShipmondoGatewayOptions extends Omit<ShipmondoClientOptions, 'apiUser' | 'apiKey' | 'baseUrl' | 'credentialEnv'> {
@@ -256,6 +263,7 @@ export const shipmondoToolCatalog: readonly GatewayToolCatalogEntry[] = deepFree
     broad: tool.broad === true,
     movesMoney: tool.movesMoney === true,
     requiresConfirmation: tool.movesMoney === true,
+    costsMoney: tool.costsMoney === true,
   })),
 );
 

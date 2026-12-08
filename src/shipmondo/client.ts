@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
 import { ShipmondoHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
@@ -62,10 +63,10 @@ export const SANDBOX_BASE_URL = 'https://sandbox.shipmondo.com/api/public/v3';
 export const UPSTREAM_HOST_SUFFIXES: readonly string[] = ['shipmondo.com'];
 
 /**
- * POST requests a read-only tool may make: they read and change nothing (a price quote). Every other POST, PUT, PATCH
+ * POST requests a read-only tool may make: they read and change nothing (price quotes: a list, or one product). Every other POST, PUT, PATCH
  * and DELETE is refused to a read-only tool.
  */
-export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list'];
+export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list', '/quotes'];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_RESPONSE_BYTES_LIMIT = 100 * 1024 * 1024;
@@ -134,6 +135,11 @@ export interface UpstreamClient {
   patch<T>(path: string, body?: unknown): Promise<T>;
   put<T>(path: string, body?: unknown): Promise<T>;
   delete<T>(path: string): Promise<T>;
+  /**
+   * A hash that stands for the account the client books on (src/shipmondo/freight.ts keys its duplicate guard by it).
+   * Never the credential itself, and never output.
+   */
+  readonly bookingScope?: string;
 }
 
 /**
@@ -173,6 +179,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
  */
 export class ShipmondoClient implements UpstreamClient {
   readonly redactor: SecretRedactor;
+  readonly bookingScope?: string;
   private readonly apiUser?: string;
   private readonly apiKey?: string;
   readonly baseUrl?: string;
@@ -193,6 +200,7 @@ export class ShipmondoClient implements UpstreamClient {
     if (this.apiUser && this.apiKey) {
       // The Basic value is derived from both: matched whole only.
       this.redactor.addDerived(basicValue(this.apiUser, this.apiKey));
+      this.bookingScope = createHash('sha256').update(`shipmondo-booking-scope:${this.apiUser}:${this.apiKey}`).digest('hex');
     }
     const baseUrl = options.baseUrl ?? readEnvString('SHIPMONDO_BASE_URL', credentialEnv) ?? DEFAULT_BASE_URL;
     if (baseUrl !== undefined) {

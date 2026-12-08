@@ -18,7 +18,7 @@ describe('batch tools through the gateway', () => {
 
   it('publishes the batch in the catalog, with the fields a host may log per row', () => {
     const ship = shipmondoToolCatalog.find(entry => entry.name === 'ship_sales_orders');
-    expect(ship?.batch).toEqual({ itemsField: 'items', maxItems: 100, itemLogFields: ['salesOrderId'] });
+    expect(ship?.batch).toEqual({ itemsField: 'items', maxItems: 25, itemLogFields: ['salesOrderId'] });
     expect(shipmondoToolCatalog.find(entry => entry.name === 'create_item')?.batch).toBeUndefined();
     for (const entry of shipmondoToolCatalog.filter(e => e.batch)) {
       for (const field of entry.batch!.itemLogFields) {

@@ -5,6 +5,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_HEADER, ShipmondoClient } from '../src/shipmondo/client.js';
+import { forgetBookings } from '../src/shipmondo/freight.js';
 import { createShipmondoGateway, shipmondoGatewayTools, shipmondoToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 import { SHIPMONDO_TOOLS } from '../src/tools/shipmondo.js';
 import { BASE, auditLines, connect, stubFetch, texts } from './helpers.js';
@@ -253,7 +254,8 @@ describe('tool catalog', () => {
   it('lists every registered tool, matching the gateway definitions', async () => {
     expect(shipmondoToolCatalog.map(entry => entry.name)).toEqual(shipmondoGatewayTools.map(tool => tool.name));
     for (const entry of shipmondoToolCatalog) {
-      const { upstream, broad, movesMoney, requiresConfirmation, ...definition } = entry;
+      const { upstream, broad, movesMoney, requiresConfirmation, costsMoney, ...definition } = entry;
+      expect(typeof costsMoney).toBe('boolean');
       expect(requiresConfirmation).toBe(movesMoney);
       expect(typeof broad).toBe('boolean');
       if (broad) expect(entry.riskLevel).toBe('read');
@@ -261,7 +263,7 @@ describe('tool catalog', () => {
       expect(upstream.length).toBeGreaterThan(0);
       for (const operation of upstream) {
         // A read is a GET, or the price quote, which is a POST that changes nothing.
-        expect(operation.access === 'read' ? operation.method === 'GET' || operation.path === '/quotes/list' : true).toBe(true);
+        expect(operation.access === 'read' ? operation.method === 'GET' || ['/quotes/list', '/quotes'].includes(operation.path) : true).toBe(true);
         if (entry.riskLevel === 'read') {
           expect(operation.access).toBe('read');
         }
@@ -300,6 +302,8 @@ describe('tool catalog', () => {
   it('declares exactly the upstream requests each tool makes', async () => {
     process.env.SHIPMONDO_ENABLE_WRITES = 'true';
     for (const entry of shipmondoToolCatalog) {
+      // Each tool on its own: one sample's booking must not count as a repeat of another's.
+      forgetBookings();
       const input = SAMPLE_INPUTS[entry.name];
       expect(input, `sample input for ${entry.name}`).toBeDefined();
       // A sales order nothing has happened to, so the delete's own read lets it through.

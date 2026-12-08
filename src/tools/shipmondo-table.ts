@@ -15,7 +15,6 @@ import {
   connectionOutputShape,
   createItem,
   createItems,
-  createShipment,
   deleteSalesOrder,
   get,
   getBalance,
@@ -26,7 +25,6 @@ import {
   salesOrderBody,
   shipmentListOutputShape,
   shipmondoPath,
-  shipSalesOrders,
   itemBody,
   type CreateSalesOrderInput,
   type CreateShipmentInput,
@@ -54,6 +52,18 @@ import {
   toShipmondoAddress,
 } from '../shipmondo/shapes.js';
 import { nestedFailuresAsStatus } from '../errors.js';
+import {
+  bookingOutputShape,
+  bookShipment,
+  cancelOutputShape,
+  cancelShipment,
+  MAX_BOOKINGS_PER_CALL,
+  MAX_PARCELS_PER_SHIPMENT,
+  shipFulfillment,
+  shipSalesOrder,
+  shipSalesOrders,
+  templateBookingOutputShape,
+} from '../shipmondo/freight.js';
 
 type ToolAnnotations =
   | typeof READ_TOOL_ANNOTATIONS
@@ -108,6 +118,13 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
    * gets the money: a refund goes back the way the payment came.
    */
   movesMoney?: boolean;
+  /**
+   * True for a change that buys freight: booking a shipment, which is paid from the account's balance or invoiced by
+   * Shipmondo. Published as `costsMoney` in the gateway catalog, so a host can treat these tools on their own. Such a
+   * tool gives the price in its answer, refuses a repeated booking within 10 minutes unless the call allows it, and
+   * books at most 25 shipments of at most 10 parcels per call (src/shipmondo/freight.ts).
+   */
+  costsMoney?: boolean;
   /** Read-only tools receive a client view that refuses everything but GET (and the quote POST). */
   handler: (client: UpstreamClient, input: z.infer<z.ZodObject<S>>) => Promise<unknown>;
 }
@@ -129,7 +146,14 @@ const write = (method: 'POST' | 'PUT' | 'DELETE', p: string): UpstreamOperation 
 
 const LIST = 'Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are.';
 const CONFIRM = 'Requires write access on this instance; confirm with the user first.';
-const COSTS = 'Booking a shipment costs freight: the price is drawn from the account balance or invoiced by Shipmondo.';
+const COSTS =
+  'Buys freight: the price is drawn from the account balance or invoiced by Shipmondo, and the answer gives it. The same booking repeated within 10 minutes is refused unless allowDuplicate is true.';
+
+/** The explicit override of the duplicate guard (src/shipmondo/freight.ts). */
+const allowDuplicate = z
+  .literal(true)
+  .optional()
+  .describe('Book even though the same booking was made through this server less than 10 minutes ago. Only when the user wants a second one.');
 
 /** A list read with optional filters given as [input field, Shipmondo query parameter]. */
 function listTool(options: {
@@ -348,7 +372,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_create_shipment',
     title: 'Create Shipment (Shipmondo)',
-    description: `Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. ${COSTS} ${CONFIRM}`,
+    description: `Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. The exact price is asked first and given with the price charged. At most ${MAX_PARCELS_PER_SHIPMENT} parcels. Fetch the label afterwards with get_shipment_labels. ${COSTS} ${CONFIRM}`,
     inputShape: {
       productCode: productCode.describe('Shipping product code from list_shipping_products or get_shipping_quotes.'),
       serviceCodes: serviceCodes.optional().describe('Services, comma-separated, e.g. "EMAIL_NT,SMS_NT".'),
@@ -356,13 +380,12 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       customerNumber: z.string().trim().min(1).max(60).optional().describe('Customer number of the own agreement, when there are several.'),
       sender: address,
       receiver: receiverAddress,
-      parcels: z.array(parcel).min(1).max(50),
+      parcels: z.array(parcel).min(1).max(MAX_PARCELS_PER_SHIPMENT).describe(`At most ${MAX_PARCELS_PER_SHIPMENT} parcels in all, counting quantity.`),
       servicePointId: z.string().trim().min(1).max(60).optional().describe('Service point id from find_pickup_points.'),
       automaticServicePoint: z.boolean().optional().describe("Let Shipmondo choose the service point nearest the receiver."),
       reference: z.string().trim().min(1).max(100).optional().describe('Reference printed on the label, e.g. the order number.'),
       contents: z.string().trim().min(1).max(200).optional(),
       originShipmentId: numericId.optional().describe('For a return: the shipment it returns.'),
-      labelFormat: labelFormat.optional().describe('Include the label in this format in the answer.'),
       sendLabelToReceiver: z.boolean().optional().describe("E-mail the label as an A4 PDF to the receiver's own e-mail (receiver.email), e.g. for a return label. Nothing is sent without that e-mail."),
       pickupDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Requested pickup date, where the product supports it.'),
       customs: z
@@ -386,28 +409,31 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
         })
         .optional()
         .describe('Customs details for a shipment outside the EU.'),
+      allowDuplicate,
     },
+    outputShape: bookingOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created shipment.',
-    upstream: [write('POST', '/shipments')],
+    upstream: [{ access: 'read', method: 'POST', path: '/quotes' }, write('POST', '/shipments')],
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) => createShipment(client, input as CreateShipmentInput),
+    costsMoney: true,
+    handler: async (client, input) => bookShipment(client, input as CreateShipmentInput & { allowDuplicate?: boolean }),
   }),
   defineTool({
     name: 'shipmondo_cancel_shipment',
     title: 'Cancel Shipment (Shipmondo)',
-    description: `Cancel a shipment at Shipmondo and, where possible, at the carrier, before it is handed over. The answer says whether the carrier cancelled it and whether it was refunded. ${CONFIRM}`,
+    description: `Cancel a shipment at Shipmondo and, where possible, at the carrier, before it is handed over. The answer says plainly whether the carrier cancelled it and whether the freight has been refunded (Shipmondo refunds separately, so often not yet). ${CONFIRM}`,
     inputShape: { shipmentId },
+    outputShape: cancelOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
-    returnsUpstreamContent: true,
+    returnsUpstreamContent: false,
     summary: 'Cancelled shipment.',
     upstream: [write('PUT', '/shipments/{shipmentId}/cancel')],
     // Cancelling a booking is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.put(shipmondoPath('/shipments/{shipmentId}/cancel', ['shipmentId', input.shipmentId]))),
+    handler: async (client, input) => cancelShipment(client, input),
   }),
   defineTool({
     name: 'shipmondo_print_document',
@@ -473,12 +499,22 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_get_shipping_quotes',
     title: 'Get Shipping Quotes (Shipmondo)',
-    description: 'Compare prices: the products that can carry these parcels from the sender to the receiver, with price and currency. Books nothing.',
-    inputShape: { sender: quoteAddress, receiver: quoteAddress, parcels: z.array(parcel).min(1).max(50) },
+    description:
+      'Compare prices: the products that can carry these parcels from the sender to the receiver, with price and currency. With productCode, the exact price of that one product (and serviceCodes) instead. Books nothing.',
+    inputShape: {
+      sender: quoteAddress,
+      receiver: quoteAddress,
+      parcels: z.array(parcel).min(1).max(50),
+      productCode: productCode.optional().describe('Ask the exact price of this product only.'),
+      serviceCodes: serviceCodes.optional().describe('With productCode: the services to price, comma-separated.'),
+    },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched quotes.',
-    upstream: [{ access: 'read', method: 'POST', path: '/quotes/list' }],
+    upstream: [
+      { access: 'read', method: 'POST', path: '/quotes/list' },
+      { access: 'read', method: 'POST', path: '/quotes' },
+    ],
     functions: [],
     handler: async (client, input) => quote(client, input),
   }),
@@ -775,32 +811,32 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_ship_sales_order',
     title: 'Ship Sales Order (Shipmondo)',
-    description: `Book the shipment of a sales order with its shipment template; a fulfillment of the whole order is made if there is none. ${COSTS} ${CONFIRM}`,
-    inputShape: { salesOrderId },
+    description: `Book the shipment of a sales order with its shipment template; a fulfillment of the whole order is made if there is none. The answer gives each shipment of the order with its price. ${COSTS} ${CONFIRM}`,
+    inputShape: { salesOrderId, allowDuplicate },
+    outputShape: templateBookingOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Shipped sales order.',
-    upstream: [write('POST', '/sales_orders/{salesOrderId}/create_shipment')],
+    upstream: [write('POST', '/sales_orders/{salesOrderId}/create_shipment'), read('/shipments/{shipmentId}')],
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) =>
-      nestedFailuresAsStatus(
-        await client.post(shipmondoPath('/sales_orders/{salesOrderId}/create_shipment', ['salesOrderId', input.salesOrderId])),
-      ),
+    costsMoney: true,
+    handler: async (client, input) => shipSalesOrder(client, input),
   }),
   defineTool({
     name: 'shipmondo_ship_sales_orders',
     title: 'Ship Sales Orders (Shipmondo)',
-    description: `Book the shipments of up to 100 sales orders in one call, each with its shipment template, one request per order. Every row is checked before anything is sent; the answer has one outcome per row (ok, failed with the reason, or unknown: may have been booked). Repeat only rows that failed. ${COSTS} ${CONFIRM}`,
-    inputShape: { items: batchItems(z.strictObject({ salesOrderId }), 100) },
+    description: `Book the shipments of up to ${MAX_BOOKINGS_PER_CALL} sales orders in one call, each with its shipment template, one request per order. Every row is checked before anything is sent; the answer has one outcome per row (ok with the price of its shipments, failed with the reason, or unknown: may have been booked). Repeat only rows that failed. A row booked less than 10 minutes ago is not sent unless allowDuplicate is true. ${COSTS} ${CONFIRM}`,
+    inputShape: { items: batchItems(z.strictObject({ salesOrderId }), MAX_BOOKINGS_PER_CALL), allowDuplicate },
     outputShape: batchOutputShape(),
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Shipped sales orders.',
-    upstream: [write('POST', '/sales_orders/{salesOrderId}/create_shipment')],
-    batch: { maxItems: 100, itemLogFields: ['salesOrderId'] },
+    upstream: [write('POST', '/sales_orders/{salesOrderId}/create_shipment'), read('/shipments/{shipmentId}')],
+    batch: { maxItems: MAX_BOOKINGS_PER_CALL, itemLogFields: ['salesOrderId'] },
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
+    costsMoney: true,
     handler: async (client, input) => shipSalesOrders(client, input),
   }),
   defineTool({
@@ -837,16 +873,17 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_ship_fulfillment',
     title: 'Ship Fulfillment (Shipmondo)',
-    description: `Book the shipment of one fulfillment (a partial delivery). ${COSTS} ${CONFIRM}`,
-    inputShape: { fulfillmentId: numericId },
+    description: `Book the shipment of one fulfillment (a partial delivery). The answer gives the shipment with its price. ${COSTS} ${CONFIRM}`,
+    inputShape: { fulfillmentId: numericId, allowDuplicate },
+    outputShape: templateBookingOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Shipped fulfillment.',
-    upstream: [write('POST', '/fulfillments/{fulfillmentId}/create_shipment')],
+    upstream: [write('POST', '/fulfillments/{fulfillmentId}/create_shipment'), read('/shipments/{shipmentId}')],
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
-    handler: async (client, input) =>
-      nestedFailuresAsStatus(await client.post(shipmondoPath('/fulfillments/{fulfillmentId}/create_shipment', ['fulfillmentId', input.fulfillmentId]))),
+    costsMoney: true,
+    handler: async (client, input) => shipFulfillment(client, input),
   }),
   defineTool({
     name: 'shipmondo_mark_sales_order_paid',

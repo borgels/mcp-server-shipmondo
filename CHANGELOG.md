@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Buying freight: `create_shipment`, `ship_sales_order`, `ship_sales_orders` and `ship_fulfillment` are marked
+  `costsMoney` in the catalog, give the price in their answer (`create_shipment` asks `POST /quotes` first), refuse
+  the same booking within 10 minutes unless `allowDuplicate: true`, and book at most 25 shipments of at most 10
+  parcels per call. `ship_sales_orders` takes 25 rows, not 100. `create_shipment` no longer takes `labelFormat`
+  (fetch the label with `get_shipment_labels`). `cancel_shipment` answers in a fixed form that says whether the
+  freight was refunded. `get_shipping_quotes` gives the exact price of one product with `productCode`.
 - A 422 from Shipmondo names the refused fields and Shipmondo's reason for each, in a fixed form (at most 10, one
   short line each, redacted); nothing else is read from the body, and the audit keeps only the HTTP status.
 - Installation from the tarball on the GitHub release; the README no longer points at npm, where the package is
