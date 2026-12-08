@@ -1,33 +1,16 @@
 name: Release
 
-# Push a tag like `v1.2.3` (matching package.json and server.json) to publish
-# that version to npm and the MCP Registry. Both authenticate with the publish
-# job's GitHub OIDC token; no secrets are stored.
+# Push a tag like `v1.2.3` (matching package.json and server.json) to release
+# that version. The package is built and tested, packed with `npm pack`, and
+# the tarball is attached to the GitHub release of the tag (created when it
+# does not exist yet). That tarball is how the server is installed: it is not
+# on npm.
 #
-# - npm: trusted publishing for this repository and this workflow file
-#   (release.yml), allowing `npm publish`. npm attaches provenance
-#   automatically when the repository is public; for a private repository the
-#   package is published without it.
-# - MCP Registry: `mcp-publisher login github-oidc` grants the namespace of
-#   the repository owner (io.github.<owner>/*). server.json is validated by
-#   ci.yml before anything is published.
-#
-# A version that is already on npm or in the MCP Registry is skipped there,
-# so a failed run can be re-run. Pre-release tags (`v1.2.3-rc.1`) go to the
-# npm dist-tag `next` and are not published to the MCP Registry.
-#
-# One-time bootstrap (npm cannot configure a trusted publisher for a package
-# that does not exist yet):
-#   1. Publish the first version by hand from a clean checkout of its commit:
-#      `npm login`, `npm ci`, `npm publish --access public`.
-#   2. Push its tag. npm is skipped; the version is published to the MCP
-#      Registry.
-#   3. Shortly before the next release, configure the trusted publisher
-#      (npm >= 11.15, account 2FA):
-#        npm trust github <package> --file release.yml \
-#          --repo <owner>/<repository> --allow-publish
-#      A new configuration expires unless it completes a publish within two
-#      days.
+# npm and the MCP Registry are optional and off: set the repository variable
+# NPM_PUBLISH to `true` to also publish there (trusted publishing through the
+# job's GitHub OIDC token, no stored secrets; the first version of a package
+# must be published by hand, see docs/NEW-SERVER.md). Without it the release
+# never fails on an npm step.
 #
 # Nothing is published from the template repository, or while the
 # placeholder server is still present (see .github/scripts/placeholder-ready.sh).
@@ -115,7 +98,8 @@ jobs:
     # GitHub-hosted runners. One short job per tagged release.
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents: write attaches the tarball to the GitHub release of the tag.
+      contents: write
       id-token: write
     env:
       # Pinned; bumped by hand (MCP_PUBLISHER_VERSION also in ci.yml).
@@ -139,9 +123,29 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
 
+      - name: Attach the tarball to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tarballs=("$RUNNER_TEMP"/package/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::expected one tarball, found ${#tarballs[@]}"
+            exit 1
+          fi
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            prerelease=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              prerelease=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${prerelease[@]}"
+          fi
+          gh release upload "$GITHUB_REF_NAME" "${tarballs[0]}" --repo "$GITHUB_REPOSITORY" --clobber
+
       # Not sigstore/cosign-installer: it needs envsubst, which our own runners
       # do not have. Pinned by checksum; bumped by hand.
       - name: Install cosign
+        if: ${{ vars.NPM_PUBLISH == 'true' }}
         env:
           COSIGN_VERSION: v3.0.6
           COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
@@ -154,6 +158,7 @@ jobs:
           echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
 
       - name: Download and verify mcp-publisher
+        if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: |
           set -euo pipefail
           archive="mcp-publisher_linux_amd64.tar.gz"
@@ -169,6 +174,7 @@ jobs:
 
       # npm requires an explicit dist-tag for pre-release versions.
       - name: Publish to npm
+        if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: |
           set -euo pipefail
           spec="$(node -p 'const p = require("./package.json"); `${p.name}@${p.version}`')"
@@ -190,7 +196,7 @@ jobs:
 
       # The registry reads mcpName from the published npm package.
       - name: Publish to the MCP Registry
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ vars.NPM_PUBLISH == 'true' && !contains(github.ref_name, '-') }}
         run: |
           set -euo pipefail
           read -r name version < <(node -p 'const s = require("./server.json"); `${encodeURIComponent(s.name)} ${s.version}`')

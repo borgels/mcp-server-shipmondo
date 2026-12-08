@@ -76,25 +76,25 @@ List tools answer one page (`page`, `perPage` at most 50) with `page`, `perPage`
 
 Requires Node.js 22 or later and an API user and key from a Shipmondo account (Settings > Integrations > API).
 
-```bash
-npx mcp-server-shipmondo
-```
-
-Or build from source:
+The server is not published on npm. Each release on GitHub carries the package as a tarball
+(`mcp-server-shipmondo-X.Y.Z.tgz`); install that, or build from source:
 
 ```bash
+# From a release (replace X.Y.Z with the release you want)
+gh release download vX.Y.Z --repo borgels/mcp-server-shipmondo --pattern '*.tgz'
+npm install --global ./mcp-server-shipmondo-X.Y.Z.tgz
+
+# Or from source
 git clone https://github.com/borgels/mcp-server-shipmondo.git
 cd mcp-server-shipmondo
 npm ci
 npm run build
 ```
 
-Claude Code:
+Claude Code, with the release installed (from source, use `node /path/to/mcp-server-shipmondo/dist/transports/stdio.js` as the command):
 
 ```bash
-claude mcp add shipmondo \
-  --env SHIPMONDO_API_USER=<api user> --env SHIPMONDO_API_KEY=<api key> \
-  -- npx -y mcp-server-shipmondo
+claude mcp add shipmondo   --env SHIPMONDO_API_USER=<api user> --env SHIPMONDO_API_KEY=<api key>   -- mcp-server-shipmondo
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -103,8 +103,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 {
   "mcpServers": {
     "shipmondo": {
-      "command": "npx",
-      "args": ["-y", "mcp-server-shipmondo"],
+      "command": "mcp-server-shipmondo",
       "env": {
         "SHIPMONDO_API_USER": "<api user>",
         "SHIPMONDO_API_KEY": "<api key>"
@@ -293,9 +292,7 @@ Project layout:
 
 1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. Every version gets its tag, also one that is only used embedded, so each published or vendored package can be traced to its commit.
-3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing (no stored token; npm adds provenance when the repository is public), then publishes `server.json` to the MCP Registry. Versions already on npm or in the registry are skipped, so a failed run can be re-run. Pre-release tags (`vX.Y.Z-rc.1`) go to the npm dist-tag `next` and not to the registry. `publish.yml` pushes the `vX.Y.Z` image.
-
-The first version of a new package is published by hand; see the header of `.github/workflows/release.yml` (and [docs/NEW-SERVER.md](docs/NEW-SERVER.md)).
+3. `release.yml` tests and packs the package and attaches the tarball to the GitHub release of the tag (creating the release when there is none), so it can be installed or vendored from there. npm and the MCP Registry are not used unless the repository variable `NPM_PUBLISH` is `true`; then the tarball also goes to npm through trusted publishing and `server.json` to the MCP Registry. `publish.yml` pushes the `vX.Y.Z` image.
 
 ## License
 
