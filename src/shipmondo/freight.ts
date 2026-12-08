@@ -23,53 +23,67 @@ import { compact } from './shapes.js';
  * - Cancelling says whether Shipmondo has refunded the freight.
  */
 
-/** A repeated booking is refused within this window. */
+/** A repeated booking is refused within this window, and the bookings of an account are counted over it. */
 export const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+/** The window over which the bookings of one account are counted (MAX_BOOKINGS_PER_WINDOW). */
+export const BOOKING_WINDOW_MS = DUPLICATE_WINDOW_MS;
 /** The most parcels (the sum of their quantities) one shipment may have. */
 export const MAX_PARCELS_PER_SHIPMENT = 10;
-/** The most shipments one call may book; a batch counts its rows. */
-export const MAX_BOOKINGS_PER_CALL = 25;
+/**
+ * The most shipments one account may book through this process within BOOKING_WINDOW_MS, whatever the number of calls;
+ * a batch counts its rows. It is also the most one call may book.
+ */
+export const MAX_BOOKINGS_PER_WINDOW = 25;
+/** The most shipments one call may book; the same as the limit per window. */
+export const MAX_BOOKINGS_PER_CALL = MAX_BOOKINGS_PER_WINDOW;
 /** Hashes kept at most; the oldest go first. */
 const MAX_REMEMBERED = 10_000;
 
-/** Booking hash → when the window ends. Process-wide, so a host that makes one instance per call is covered too. */
+/**
+ * Booking hash → when its window ends. Process-wide, so a host that makes one instance per call is covered too. Only a
+ * host can hold these guards across processes: it reads the limits and booking keys from the gateway
+ * (shipmondoFreightGuards, freightBookingKeys).
+ */
 const recent = new Map<string, number>();
+/** Account scope → the bookings counted in its window (one entry each, removed when released or expired). */
+const counted = new Map<string, Array<{ until: number }>>();
 
 function prune(now: number): void {
   for (const [key, until] of recent) {
     if (until > now && recent.size <= MAX_REMEMBERED) break;
     recent.delete(key);
   }
+  for (const [scope, slots] of counted) {
+    const live = slots.filter(slot => slot.until > now);
+    if (live.length === 0) counted.delete(scope);
+    else if (live.length !== slots.length) counted.set(scope, live);
+  }
 }
+
+const normalPart = (part: unknown) => (typeof part === 'string' ? part.trim().toLowerCase().replace(/\s+/g, ' ') : String(part ?? ''));
 
 /** The hash of one booking on one account: nothing of the booking or the account can be read back from it. */
 export function bookingKey(scope: string, parts: readonly unknown[]): string {
-  const normal = parts.map(part => (typeof part === 'string' ? part.trim().toLowerCase().replace(/\s+/g, ' ') : String(part ?? '')));
-  return createHash('sha256').update(JSON.stringify([scope, ...normal])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([scope, ...parts.map(normalPart)])).digest('hex');
 }
 
 /** For tests: forget every booking. */
 export function forgetBookings(): void {
   recent.clear();
+  counted.clear();
 }
 
-function isRecent(key: string, now = Date.now()): boolean {
+/** The bookings of an account counted in its window now. */
+function bookingsInWindow(scope: string, now = Date.now()): number {
   prune(now);
-  const until = recent.get(key);
-  return until !== undefined && until > now;
-}
-
-function remember(key: string, now = Date.now()): void {
-  recent.delete(key);
-  recent.set(key, now + DUPLICATE_WINDOW_MS);
-  prune(now);
+  return counted.get(scope)?.length ?? 0;
 }
 
 /** Thrown when the same booking was made less than DUPLICATE_WINDOW_MS ago; nothing was sent. */
 export class DuplicateBookingError extends Error {
   constructor(what: string) {
     super(
-      `Refused: ${what} was booked through this server less than ${DUPLICATE_WINDOW_MS / 60_000} minutes ago, so this looks like a repeated call. Nothing was booked and no freight was bought. Check list_shipments first; to book another one on purpose, repeat the call with allowDuplicate: true.`,
+      `Refused: ${what} was booked through this server less than ${DUPLICATE_WINDOW_MS / 60_000} minutes ago, or is being booked right now, so this looks like a repeated call. Nothing was booked and no freight was bought. Check list_shipments first; to book another one on purpose, repeat the call with allowDuplicate: true.`,
     );
     this.name = 'DuplicateBookingError';
   }
@@ -83,6 +97,9 @@ export class FreightLimitError extends Error {
   }
 }
 
+const windowLimitText = () =>
+  `this account has booked ${MAX_BOOKINGS_PER_WINDOW} shipments through this server in the last ${BOOKING_WINDOW_MS / 60_000} minutes, the most allowed. Wait, or book the rest in Shipmondo itself.`;
+
 /** Whether an error after a booking request means it was certainly not made (a 4xx other than 408). */
 function certainlyNotBooked(error: unknown): boolean {
   const status = errorStatus(error);
@@ -94,22 +111,91 @@ function scopeOf(client: UpstreamClient): string {
   return client.bookingScope ?? 'unscoped';
 }
 
+/** A booking held before it is sent; released when it was certainly not made. */
+interface Reservation {
+  release(): void;
+}
+
 /**
- * Run one booking under the duplicate guard: refused when the same booking is recent (unless allowed), remembered when
- * it was made or may have been made.
+ * Hold one booking before anything is sent, synchronously, so two equal calls at the same time in this process cannot
+ * both get through: refused when the same booking is recent or in flight (unless allowed), or when the account has used
+ * its bookings for the window.
  */
+function reserve(client: UpstreamClient, parts: readonly unknown[], what: string, allowDuplicate: boolean | undefined): Reservation {
+  const now = Date.now();
+  const scope = scopeOf(client);
+  const key = bookingKey(scope, parts);
+  prune(now);
+  const until = recent.get(key);
+  if (allowDuplicate !== true && until !== undefined && until > now) throw new DuplicateBookingError(what);
+  if (bookingsInWindow(scope, now) >= MAX_BOOKINGS_PER_WINDOW) throw new FreightLimitError(windowLimitText());
+  const slot = { until: now + BOOKING_WINDOW_MS };
+  const previous = recent.get(key);
+  recent.delete(key);
+  recent.set(key, now + DUPLICATE_WINDOW_MS);
+  counted.set(scope, [...(counted.get(scope) ?? []), slot]);
+  return {
+    release: () => {
+      if (previous !== undefined && previous > Date.now()) recent.set(key, previous);
+      else recent.delete(key);
+      const slots = counted.get(scope);
+      if (slots) counted.set(scope, slots.filter(s => s !== slot));
+    },
+  };
+}
+
+/** Run one booking under the guards: held before it is sent, released only when it was certainly not made. */
 async function guarded<T>(client: UpstreamClient, parts: readonly unknown[], what: string, allowDuplicate: boolean | undefined, book: () => Promise<T>): Promise<T> {
-  const key = bookingKey(scopeOf(client), parts);
-  if (allowDuplicate !== true && isRecent(key)) throw new DuplicateBookingError(what);
+  const reservation = reserve(client, parts, what, allowDuplicate);
   try {
-    const result = await book();
-    remember(key);
-    return result;
+    return await book();
   } catch (error) {
-    if (!certainlyNotBooked(error)) remember(key);
+    if (certainlyNotBooked(error)) reservation.release();
     throw error;
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The booking keys, for a host that holds the guards across processes
+
+/** What identifies one booking of a tool, from its input; the account is added by whoever keeps the keys. */
+export function bookingParts(toolName: string, input: Record<string, unknown>): Array<readonly unknown[]> {
+  const name = toolName.replace(/^shipmondo_/, '');
+  const object = (value: unknown) => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
+  switch (name) {
+    case 'create_shipment': {
+      const receiver = object(input.receiver);
+      return [['shipment', receiver.name, receiver.address1, receiver.zipcode, receiver.countryCode, input.reference ?? '', input.originShipmentId ?? '', input.productCode]];
+    }
+    case 'ship_sales_order':
+      return [['sales_order', input.salesOrderId]];
+    case 'ship_fulfillment':
+      return [['fulfillment', input.fulfillmentId]];
+    case 'ship_sales_orders':
+      return (Array.isArray(input.items) ? input.items : []).map(item => ['sales_order', object(item).salesOrderId]);
+    default:
+      return [];
+  }
+}
+
+/**
+ * The keys of the bookings a call would make, one per shipment (a batch: one per row), as SHA-256 hex; none for a
+ * tool that books nothing. The same booking gives the same key. A host that runs several processes keeps these per
+ * tenant, together with the limits in shipmondoFreightGuards, to refuse repeats and count bookings across them.
+ */
+export function freightBookingKeys(toolName: string, input: Record<string, unknown>): string[] {
+  return bookingParts(toolName, input).map(parts => bookingKey('', parts));
+}
+
+/** The freight guards this server holds in each process, for a host that holds them across processes. */
+export const FREIGHT_GUARDS = Object.freeze({
+  duplicateWindowMs: DUPLICATE_WINDOW_MS,
+  bookingWindowMs: BOOKING_WINDOW_MS,
+  maxBookingsPerWindow: MAX_BOOKINGS_PER_WINDOW,
+  maxBookingsPerCall: MAX_BOOKINGS_PER_CALL,
+  maxParcelsPerShipment: MAX_PARCELS_PER_SHIPMENT,
+  heldPer: 'process' as const,
+});
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Answers
@@ -174,9 +260,8 @@ export async function bookShipment(client: UpstreamClient, input: CreateShipment
   if (parcels > MAX_PARCELS_PER_SHIPMENT) {
     throw new FreightLimitError(`a shipment takes at most ${MAX_PARCELS_PER_SHIPMENT} parcels per call, not ${parcels}.`);
   }
-  const receiver = input.receiver;
-  const parts = ['shipment', receiver.name, receiver.address1, receiver.zipcode, receiver.countryCode, input.reference ?? '', input.originShipmentId ?? '', input.productCode];
-  return guarded(client, parts, 'the same shipment (same receiver, reference and product)', input.allowDuplicate, async () => {
+  const [parts] = bookingParts('create_shipment', input as unknown as Record<string, unknown>);
+  return guarded(client, parts!, 'the same shipment (same receiver, reference and product)', input.allowDuplicate, async () => {
     // The price is asked first; a quote that fails does not stop the booking, it is only missing from the answer.
     const quote = await client.post('/quotes', quoteBody(input)).then(quoteForm, () => null);
     const { allowDuplicate: _allow, ...booking } = input;
@@ -238,24 +323,30 @@ export async function shipSalesOrders(client: UpstreamClient, input: { items: Ar
   if (input.items.length > MAX_BOOKINGS_PER_CALL) {
     throw new FreightLimitError(`a call books at most ${MAX_BOOKINGS_PER_CALL} shipments, not ${input.items.length}.`);
   }
+  const left = MAX_BOOKINGS_PER_WINDOW - bookingsInWindow(scopeOf(client));
+  if (input.items.length > left) {
+    throw new FreightLimitError(
+      `this account may book ${Math.max(left, 0)} more shipments through this server in the next minutes (at most ${MAX_BOOKINGS_PER_WINDOW} per ${BOOKING_WINDOW_MS / 60_000} minutes), not ${input.items.length}.`,
+    );
+  }
   return runBatch(input.items, {
     check: (item, index) =>
       input.items.findIndex(other => other.salesOrderId === item.salesOrderId) !== index ? 'the same sales order as an earlier row' : undefined,
     sendOne: async item => {
-      const key = bookingKey(scopeOf(client), ['sales_order', item.salesOrderId]);
-      if (input.allowDuplicate !== true && isRecent(key)) {
-        throw new BatchRowNotSentError(
-          `Not sent: this sales order was booked through this server less than ${DUPLICATE_WINDOW_MS / 60_000} minutes ago. Repeat it with allowDuplicate: true to book it again on purpose.`,
-        );
+      let reservation: Reservation;
+      try {
+        reservation = reserve(client, ['sales_order', item.salesOrderId], 'this sales order', input.allowDuplicate);
+      } catch (error) {
+        // Held back before anything was sent: the row failed for certain.
+        throw new BatchRowNotSentError(`Not sent: ${(error as Error).message.replace(/^Refused: /, '')}`);
       }
       let order: unknown;
       try {
         order = await rowWrite(client.post(`/sales_orders/${encodePathParam(item.salesOrderId, 'salesOrderId')}/create_shipment`));
       } catch (error) {
-        if (!certainlyNotBooked(error)) remember(key);
+        if (certainlyNotBooked(error)) reservation.release();
         throw error;
       }
-      remember(key);
       return { booked: true, shipments: await shipmentsOf(client, fulfillmentShipmentIds(order)), costNote: COST_NOTE };
     },
     describeError,

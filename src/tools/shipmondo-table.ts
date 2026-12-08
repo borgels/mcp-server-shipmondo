@@ -147,7 +147,7 @@ const write = (method: 'POST' | 'PUT' | 'DELETE', p: string): UpstreamOperation 
 const LIST = 'Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are.';
 const CONFIRM = 'Requires write access on this instance; confirm with the user first.';
 const COSTS =
-  'Buys freight: the price is drawn from the account balance or invoiced by Shipmondo, and the answer gives it. The same booking repeated within 10 minutes is refused unless allowDuplicate is true.';
+  'Buys freight: the price is drawn from the account balance or invoiced by Shipmondo, and the answer gives it. The same booking repeated within 10 minutes is refused unless allowDuplicate is true, and an account books at most 25 shipments per 10 minutes through this server.';
 
 /** The explicit override of the duplicate guard (src/shipmondo/freight.ts). */
 const allowDuplicate = z
@@ -419,6 +419,8 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
     costsMoney: true,
+    // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
+    movesMoney: true,
     handler: async (client, input) => bookShipment(client, input as CreateShipmentInput & { allowDuplicate?: boolean }),
   }),
   defineTool({
@@ -821,6 +823,8 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
     costsMoney: true,
+    // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
+    movesMoney: true,
     handler: async (client, input) => shipSalesOrder(client, input),
   }),
   defineTool({
@@ -837,6 +841,8 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
     costsMoney: true,
+    // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
+    movesMoney: true,
     handler: async (client, input) => shipSalesOrders(client, input),
   }),
   defineTool({
@@ -883,6 +889,8 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Booking freight is none of the business functions (src/functions.ts).
     functions: [],
     costsMoney: true,
+    // Buying freight spends the account's money: a host's money rules apply to it (src/shipmondo/freight.ts).
+    movesMoney: true,
     handler: async (client, input) => shipFulfillment(client, input),
   }),
   defineTool({

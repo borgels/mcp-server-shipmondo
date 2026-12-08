@@ -2,8 +2,8 @@
 // repeated booking within 10 minutes unless allowed, keep to the limits per call, and cancelling says whether the
 // freight was refunded.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createShipmondoGateway, shipmondoToolCatalog } from '../src/gateway.js';
-import { MAX_BOOKINGS_PER_CALL, MAX_PARCELS_PER_SHIPMENT } from '../src/shipmondo/freight.js';
+import { createShipmondoGateway, freightBookingKeys, shipmondoFreightGuards, shipmondoToolCatalog } from '../src/gateway.js';
+import { MAX_BOOKINGS_PER_CALL, MAX_BOOKINGS_PER_WINDOW, MAX_PARCELS_PER_SHIPMENT } from '../src/shipmondo/freight.js';
 import { BASE, texts } from './helpers.js';
 
 const API_KEY = 'tttt-gggg-wwww-vvvv-1'; // gitleaks:allow
@@ -53,11 +53,11 @@ const shipmondo = (call: Call) => {
 const bookings = (calls: Call[]) => calls.filter(c => c.method === 'POST' && c.path !== '/quotes');
 
 describe('the catalog', () => {
-  it('marks exactly the tools that buy freight with costsMoney, and none of them moves money', () => {
+  it('marks exactly the tools that buy freight with costsMoney, and each of them moves money', () => {
     const costs = shipmondoToolCatalog.filter(entry => entry.costsMoney).map(entry => entry.name).sort();
     expect(costs).toEqual(['create_shipment', 'ship_fulfillment', 'ship_sales_order', 'ship_sales_orders']);
     for (const entry of shipmondoToolCatalog.filter(e => e.costsMoney)) {
-      expect(entry.movesMoney).toBe(false);
+      expect(entry.movesMoney).toBe(true);
       expect(entry.riskLevel).not.toBe('read');
       expect(JSON.stringify(entry.inputSchema)).toContain('allowDuplicate');
     }
@@ -192,4 +192,56 @@ describe('cancel_shipment', () => {
       expect(String(data.refundNote)).toMatch(expected);
     });
   }
+});
+
+describe('the guards across calls', () => {
+  it('lets only one of two equal bookings made at the same time through', async () => {
+    const { gw, calls } = recording(shipmondo);
+    const [a, b] = await Promise.all([gw.callTool('create_shipment', SHIPMENT), gw.callTool('create_shipment', SHIPMENT)]);
+    expect([a.isError, b.isError].filter(Boolean)).toHaveLength(1);
+    expect(bookings(calls)).toHaveLength(1);
+    const refused = a.isError ? a : b;
+    expect(texts(refused)[0]).toMatch(/being booked right now|less than 10 minutes ago/);
+  });
+
+  it(`books at most ${MAX_BOOKINGS_PER_WINDOW} shipments per 10 minutes on one account, over many calls`, async () => {
+    const { gw, calls } = recording(shipmondo);
+    for (let i = 0; i < MAX_BOOKINGS_PER_WINDOW; i += 1) {
+      expect((await gw.callTool('create_shipment', { ...SHIPMENT, reference: `Ordre ${i}` })).isError).toBeUndefined();
+    }
+    const over = await gw.callTool('create_shipment', { ...SHIPMENT, reference: 'Ordre 999' });
+    expect(over.isError).toBe(true);
+    expect(texts(over)[0]).toMatch(/booked 25 shipments through this server in the last 10 minutes/);
+    const batch = await gw.callTool('ship_sales_orders', { items: [{ salesOrderId: '1' }] });
+    expect(batch.isError).toBe(true);
+    expect(bookings(calls)).toHaveLength(MAX_BOOKINGS_PER_WINDOW);
+  });
+
+  it('does not count a booking Shipmondo refused', async () => {
+    const { gw } = recording(call => (call.path === '/shipments' ? { status: 422, body: { error: 'Invalid' } } : shipmondo(call)));
+    for (let i = 0; i < MAX_BOOKINGS_PER_WINDOW + 3; i += 1) {
+      expect(texts(await gw.callTool('create_shipment', { ...SHIPMENT, reference: `R${i}` }))[0]).not.toMatch(/in the last 10 minutes/);
+    }
+  });
+
+  it('a batch larger than what is left of the window is refused whole', async () => {
+    const { gw, calls } = recording(shipmondo);
+    for (let i = 0; i < 20; i += 1) await gw.callTool('create_shipment', { ...SHIPMENT, reference: `Ordre ${i}` });
+    const before = calls.length;
+    const batch = await gw.callTool('ship_sales_orders', { items: Array.from({ length: 6 }, (_, i) => ({ salesOrderId: String(i + 1) })) });
+    expect(batch.isError).toBe(true);
+    expect(texts(batch)[0]).toMatch(/may book 5 more shipments/);
+    expect(calls.length).toBe(before);
+  });
+
+  it('exposes the guards and the booking keys, so a host can hold them across processes', () => {
+    expect(shipmondoFreightGuards).toMatchObject({ duplicateWindowMs: 600_000, maxBookingsPerWindow: 25, maxParcelsPerShipment: 10, heldPer: 'process' });
+    const one = freightBookingKeys('create_shipment', SHIPMENT);
+    expect(one).toHaveLength(1);
+    expect(one[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(freightBookingKeys('shipmondo_create_shipment', { ...SHIPMENT, receiver: { ...RECEIVER, name: 'lise  JENSEN' } })).toEqual(one);
+    expect(freightBookingKeys('create_shipment', { ...SHIPMENT, reference: 'other' })).not.toEqual(one);
+    expect(freightBookingKeys('ship_sales_orders', { items: [{ salesOrderId: '1' }, { salesOrderId: '2' }] })).toHaveLength(2);
+    expect(freightBookingKeys('list_shipments', {})).toEqual([]);
+  });
 });

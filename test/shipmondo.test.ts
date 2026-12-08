@@ -152,8 +152,16 @@ describe('send_label', () => {
 });
 
 describe('the catalog', () => {
-  it('marks exactly the payment gateway changes as moving money', () => {
-    expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual(['capture_payment', 'refund_payment', 'void_payment']);
+  it('marks exactly the payment gateway changes and the freight bookings as moving money', () => {
+    expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual([
+      'capture_payment',
+      'create_shipment',
+      'refund_payment',
+      'ship_fulfillment',
+      'ship_sales_order',
+      'ship_sales_orders',
+      'void_payment',
+    ]);
     for (const entry of shipmondoToolCatalog) expect(entry.requiresConfirmation).toBe(entry.movesMoney);
   });
 
