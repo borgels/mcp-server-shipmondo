@@ -268,10 +268,16 @@ export class NotDeletableError extends Error {
   }
 }
 
+/** The order statuses in which nothing has been done with a sales order yet. */
+const DELETABLE_STATUSES = new Set(['open', 'on_hold', 'cancelled']);
+/** The source name create_sales_order gives a sales order (salesOrderBody); a webshop's orders carry the shop's name. */
+const API_SOURCE = 'API';
+
 /**
- * Deletes a sales order only when it has had no effect outside the system: no fulfillment, nothing shipped, and no
- * payment of any kind linked (not even a voided one). The order is read right before the delete, and every check
- * fails closed: an answer without the expected fields is refused.
+ * Deletes a sales order only when it has had no effect outside the system: created through the API (not a webshop's
+ * order), open, held or cancelled, no fulfillment, nothing shipped (shipped_percent present and 0), and no payment of
+ * any kind linked (not even a voided one). The order is read right before the delete, and every check fails closed:
+ * an answer without the expected fields is refused.
  */
 export async function deleteSalesOrder(client: UpstreamClient, input: { salesOrderId: string }): Promise<unknown> {
   const p = path('/sales_orders/{salesOrderId}', ['salesOrderId', input.salesOrderId]);
@@ -283,8 +289,14 @@ export async function deleteSalesOrder(client: UpstreamClient, input: { salesOrd
   if (order.fulfillment_status !== 'unfulfilled' || (fulfillments !== undefined && (!Array.isArray(fulfillments) || fulfillments.length > 0))) {
     throw new NotDeletableError('it has been fulfilled or packed, or that could not be read');
   }
-  if (order.shipped_percent !== 0 && order.shipped_percent !== '0' && order.shipped_percent !== undefined) {
+  if (order.shipped_percent !== 0 && order.shipped_percent !== '0') {
     throw new NotDeletableError('it has been shipped, or that could not be read');
+  }
+  if (typeof order.order_status !== 'string' || !DELETABLE_STATUSES.has(order.order_status)) {
+    throw new NotDeletableError('it is being handled or has been sent (only an open, held or cancelled order can be deleted), or that could not be read');
+  }
+  if (order.source_name !== API_SOURCE) {
+    throw new NotDeletableError('it came from a webshop, which would send it again or lose track of it; only an order created through the API can be deleted');
   }
   if (order.payment_status !== null && order.payment_status !== undefined) throw new NotDeletableError('a payment is linked to it');
   if (!('payment_status' in order)) throw new NotDeletableError('its payment state could not be read');
@@ -320,7 +332,7 @@ export function salesOrderBody(input: CreateSalesOrderInput): Record<string, unk
   return compact({
     order_id: input.orderId,
     ordered_at: input.orderedAt,
-    source_name: 'API',
+    source_name: API_SOURCE,
     order_note: input.orderNote,
     shipment_template_id: input.shipmentTemplateId === undefined ? undefined : Number(input.shipmentTemplateId),
     ship_to: toShipmondoAddress(input.shipTo),

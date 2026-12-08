@@ -310,7 +310,7 @@ describe('tool catalog', () => {
       expect(input, `sample input for ${entry.name}`).toBeDefined();
       // A sales order nothing has happened to, so the delete's own read lets it through.
       const fetchImpl = vi.fn(async () =>
-        Response.json({ ok: true, id: 9, fulfillment_status: 'unfulfilled', shipped_percent: 0, payment_status: null, order_fulfillments: [] }),
+        Response.json({ ok: true, id: 9, source_name: 'API', order_status: 'open', fulfillment_status: 'unfulfilled', shipped_percent: 0, payment_status: null, order_fulfillments: [] }),
       );
       const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
       const result = await gw.callTool(entry.name, input!);

@@ -952,7 +952,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_delete_sales_order',
     title: 'Delete Sales Order (Shipmondo)',
-    description: `Delete a sales order that has had no effect yet: no fulfillment, nothing shipped and no payment linked. The order is read right before; otherwise it is refused and nothing changes (cancel it instead). Cannot be undone. ${CONFIRM}`,
+    description: `Delete a sales order that has had no effect yet: created with create_sales_order (not a webshop's order), open, held or cancelled, no fulfillment, nothing shipped and no payment linked. The order is read right before; otherwise it is refused and nothing changes (cancel it instead). Cannot be undone. ${CONFIRM}`,
     inputShape: { salesOrderId },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: false,
