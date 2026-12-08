@@ -78,7 +78,9 @@ npm run build
 Claude Code, with the release installed (from source, use `node /path/to/mcp-server-shipmondo/dist/transports/stdio.js` as the command):
 
 ```bash
-claude mcp add shipmondo   --env SHIPMONDO_API_USER=<api user> --env SHIPMONDO_API_KEY=<api key>   -- mcp-server-shipmondo
+claude mcp add shipmondo \
+  --env SHIPMONDO_API_USER=<api user> --env SHIPMONDO_API_KEY=<api key> \
+  -- mcp-server-shipmondo
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -95,6 +97,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
     }
   }
 }
+```
 
 Add `SHIPMONDO_ENABLE_WRITES=true` to allow changes. A Docker image that serves HTTP is described in [docs/configuration.md](docs/configuration.md#docker-and-http).
 
