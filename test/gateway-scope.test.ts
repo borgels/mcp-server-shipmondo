@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { API_KEY_HEADER } from '../src/example/client.js';
-import { createExampleGateway } from '../src/gateway.js';
+import { API_KEY_HEADER } from '../src/shipmondo/client.js';
+import { createShipmondoGateway } from '../src/gateway.js';
 import { BASE, stubFetch, texts } from './helpers.js';
 
 // Every gateway call runs in a call scope of its own: its policy (or the environment), its sink and its
@@ -10,7 +10,7 @@ const originalEnv = { ...process.env };
 
 beforeEach(() => {
   for (const name of Object.keys(process.env)) {
-    if (name.startsWith('EXAMPLE_')) {
+    if (name.startsWith('SHIPMONDO_')) {
       delete process.env[name];
     }
   }
@@ -50,7 +50,9 @@ function heldFetch() {
   });
   const keys: string[] = [];
   const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
-    keys.push(String((init?.headers as Record<string, string> | undefined)?.[API_KEY_HEADER] ?? ''));
+    // The key from the Basic credential (user:key).
+    const basic = String((init?.headers as Record<string, string> | undefined)?.[API_KEY_HEADER] ?? '').replace(/^Basic /, '');
+    keys.push(Buffer.from(basic, 'base64').toString('utf8').split(':').slice(1).join(':'));
     signalStarted();
     await gate;
     return json({ id: 'i1' });
@@ -61,15 +63,15 @@ function heldFetch() {
 describe('audit records', () => {
   it('are never written with a key the redactor cannot protect: a short key is refused', () => {
     for (const apiKey of ['abc123', 'k', '1234567', '123456789012345']) {
-      expect(() => createExampleGateway({ apiKey, baseUrl: BASE, policy: {} }), apiKey).toThrow(/key was refused/);
-      expect(() => createExampleGateway({ apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
+      expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl: BASE, policy: {} }), apiKey).toThrow(/key was refused/);
+      expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
     }
-    expect(() => createExampleGateway({ apiKey: '1234567890123456', baseUrl: BASE, policy: {} })).not.toThrow();
+    expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: '1234567890123456', baseUrl: BASE, policy: {} })).not.toThrow();
   });
 
   it('keep the instance key out, refusals, input and metadata included', async () => {
     const records: AuditRecord[] = [];
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: LONG_KEY,
       baseUrl: BASE,
       fetchImpl: routes() as unknown as typeof fetch,
@@ -80,7 +82,7 @@ describe('audit records', () => {
     await gw.callTool(`get_${LONG_KEY}`, { itemId: 'i1' }, metadata);
     await gw.callTool('get_item', { [LONG_KEY]: 'x', itemId: 'i1' }, metadata);
     await gw.callTool('get_item', { itemId: LONG_KEY }, metadata);
-    await gw.callTool('create_item', { name: LONG_KEY, description: LONG_KEY }, metadata);
+    await gw.callTool('create_item', { sku: 'SKU-1', name: LONG_KEY, description: LONG_KEY }, metadata);
 
     expect(records.length).toBeGreaterThanOrEqual(5);
     const text = JSON.stringify(records);
@@ -96,8 +98,8 @@ describe('call scopes', () => {
     const held = heldFetch();
     const sinkA: AuditRecord[] = [];
     const sinkB: AuditRecord[] = [];
-    const a = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: held.fetchImpl, policy: { audit: r => void sinkA.push(r) } });
-    const b = createExampleGateway({
+    const a = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_A, baseUrl: BASE, fetchImpl: held.fetchImpl, policy: { audit: r => void sinkA.push(r) } });
+    const b = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY_B,
       baseUrl: BASE,
       fetchImpl: routes() as unknown as typeof fetch,
@@ -109,11 +111,11 @@ describe('call scopes', () => {
     await held.started;
     expect(held.keys).toEqual([KEY_A]);
     expect((await b.callTool('get_item', { itemId: 'i1' }, { requestId: 'b1' })).isError).toBeUndefined();
-    expect((await b.callTool('create_item', { name: 'n' }, { requestId: 'b2' })).isError).toBeUndefined();
+    expect((await b.callTool('create_item', { sku: 'SKU-1', name: 'n' }, { requestId: 'b2' })).isError).toBeUndefined();
     held.release();
     expect((await pendingA).isError).toBeUndefined();
     // After resuming, A still cannot write: its own policy, not B's.
-    expect((await a.callTool('create_item', { name: 'n' }, { requestId: 'a2' })).isError).toBe(true);
+    expect((await a.callTool('create_item', { sku: 'SKU-1', name: 'n' }, { requestId: 'a2' })).isError).toBe(true);
 
     expect(sinkA.filter(r => r.requestId === 'a').map(r => r.action)).toEqual(['start', 'finish']);
     expect(new Set(sinkA.map(r => r.requestId))).toEqual(new Set(['a', 'a2']));
@@ -125,9 +127,9 @@ describe('call scopes', () => {
     // allows no writes) tries a write: refused, nothing sent, and nothing of B's in A's sink.
     const sinkA: AuditRecord[] = [];
     const fetchB = routes();
-    const b = createExampleGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch });
+    const b = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_B, baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch });
     const nested: Array<Promise<{ isError?: boolean; content: Array<{ text: string }> }>> = [];
-    const a = createExampleGateway({
+    const a = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY_A,
       baseUrl: BASE,
       fetchImpl: routes() as unknown as typeof fetch,
@@ -136,15 +138,15 @@ describe('call scopes', () => {
         audit: record => {
           sinkA.push(record);
           if (record.action === 'start' && nested.length === 0) {
-            nested.push(b.callTool('create_item', { name: 'n' }, { requestId: 'b' }));
+            nested.push(b.callTool('create_item', { sku: 'SKU-1', name: 'n' }, { requestId: 'b' }));
           }
         },
       },
     });
-    expect((await a.callTool('create_item', { name: 'n' }, { requestId: 'a' })).isError).toBeUndefined();
+    expect((await a.callTool('create_item', { sku: 'SKU-1', name: 'n' }, { requestId: 'a' })).isError).toBeUndefined();
     const fromInside = await nested[0]!;
     expect(fromInside.isError).toBe(true);
-    expect(texts(fromInside).join(' ')).toMatch(/EXAMPLE_ENABLE_WRITES/);
+    expect(texts(fromInside).join(' ')).toMatch(/SHIPMONDO_ENABLE_WRITES/);
     expect(fetchB).not.toHaveBeenCalled();
     expect(sinkA.every(r => r.requestId === 'a')).toBe(true);
   });
@@ -152,16 +154,16 @@ describe('call scopes', () => {
   it('do not let an instance with a policy, called from inside one without, use the environment', async () => {
     // A has no host policy and the environment allows writes. From inside A's upstream request, B (host
     // policy without writes) tries a write: refused. After B returns, A's own write still goes through.
-    process.env.EXAMPLE_ENABLE_WRITES = 'true';
+    process.env.SHIPMONDO_ENABLE_WRITES = 'true';
     const fetchB = routes();
-    const b = createExampleGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch, policy: {} });
+    const b = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_B, baseUrl: BASE, fetchImpl: fetchB as unknown as typeof fetch, policy: {} });
     let fromInside: { isError?: boolean } | undefined;
     const fetchA = (async () => {
-      fromInside = await b.callTool('create_item', { name: 'n' });
+      fromInside = await b.callTool('create_item', { sku: 'SKU-1', name: 'n' });
       return json({ id: 'new' });
     }) as unknown as typeof fetch;
-    const a = createExampleGateway({ apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchA });
-    expect((await a.callTool('create_item', { name: 'n' })).isError).toBeUndefined();
+    const a = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_A, baseUrl: BASE, fetchImpl: fetchA });
+    expect((await a.callTool('create_item', { sku: 'SKU-1', name: 'n' })).isError).toBeUndefined();
     expect(fromInside?.isError).toBe(true);
     expect(fetchB).not.toHaveBeenCalled();
   });
@@ -169,11 +171,11 @@ describe('call scopes', () => {
   it('validate a gateway created inside another instance against the environment, not against its policy', async () => {
     // A's policy disables nothing unknown; the environment names a tool that does not exist. A gateway without a host
     // policy, created inside A's sink or fetch, must fail on the environment as it would anywhere else.
-    process.env.EXAMPLE_DISABLED_TOOLS = 'no_such_tool';
+    process.env.SHIPMONDO_DISABLED_TOOLS = 'no_such_tool';
     const created: Array<{ where: string; error: unknown }> = [];
     const tryCreate = (where: string) => {
       try {
-        createExampleGateway({ apiKey: KEY_B, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch });
+        createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: KEY_B, baseUrl: BASE, fetchImpl: routes() as unknown as typeof fetch });
         created.push({ where, error: undefined });
       } catch (error) {
         created.push({ where, error });
@@ -183,7 +185,7 @@ describe('call scopes', () => {
       tryCreate('fetch');
       return json({ id: 'i1' });
     }) as unknown as typeof fetch;
-    const a = createExampleGateway({
+    const a = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY_A,
       baseUrl: BASE,
       fetchImpl: fetchA,
@@ -196,13 +198,13 @@ describe('call scopes', () => {
     expect((await a.callTool('get_item', { itemId: 'i1' })).isError).toBeUndefined();
     expect(created.map(c => c.where).sort()).toEqual(['fetch', 'sink']);
     for (const c of created) {
-      expect(String(c.error), c.where).toMatch(/EXAMPLE_DISABLED_TOOLS names 1 unknown tool/);
+      expect(String(c.error), c.where).toMatch(/SHIPMONDO_DISABLED_TOOLS names 1 unknown tool/);
     }
   });
 
   it('never send a write upstream when the start record is refused', async () => {
     const fetchImpl = routes();
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY_A,
       baseUrl: BASE,
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -214,22 +216,22 @@ describe('call scopes', () => {
       },
     });
     expect((await gw.callTool('get_item', { itemId: 'i1' })).isError).toBeUndefined();
-    const write = await gw.callTool('create_item', { name: 'n' });
+    const write = await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' });
     expect(write.isError).toBe(true);
     expect(fetchImpl.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')).toEqual([]);
   });
 
   it('name the host, not an environment variable, when a host policy refuses', async () => {
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: KEY_A,
       baseUrl: BASE,
       fetchImpl: routes() as unknown as typeof fetch,
       policy: { disabledTools: ['get_item'] },
     });
     const disabled = texts(await gw.callTool('get_item', { itemId: 'i1' })).join(' ');
-    const write = texts(await gw.callTool('create_item', { name: 'n' })).join(' ');
+    const write = texts(await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' })).join(' ');
     for (const text of [disabled, write]) {
-      expect(text).not.toMatch(/EXAMPLE_/);
+      expect(text).not.toMatch(/SHIPMONDO_/);
       expect(text).toMatch(/host/);
     }
   });

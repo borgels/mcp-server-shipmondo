@@ -19,7 +19,7 @@ const { BASE, gateway, texts } = await import('./helpers.js');
 
 const originalEnv = { ...process.env };
 beforeEach(() => {
-  process.env.EXAMPLE_ENABLE_WRITES = 'true';
+  process.env.SHIPMONDO_ENABLE_WRITES = 'true';
 });
 afterEach(() => {
   process.env = { ...originalEnv };
@@ -28,7 +28,7 @@ afterEach(() => {
 describe('a withheld batch', () => {
   it('says that its rows may have been carried out', async () => {
     const { gw } = gateway({ [`POST ${BASE}/items`]: { status: 201, body: { id: 'n1' } } });
-    const result = await gw.callTool('create_items', { items: [{ name: 'A' }] });
+    const result = await gw.callTool('create_items', { items: [{ sku: 'A', name: 'A' }] });
     expect(result.isError).toBe(true);
     expect(texts(result)[0]).toContain('rows may have been carried out');
     expect(texts(result)[0]).not.toContain('changed nothing');

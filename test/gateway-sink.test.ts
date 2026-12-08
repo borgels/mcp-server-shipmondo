@@ -1,9 +1,9 @@
 // The sink check (README, "Threat model"): every output is checked in its final form. The tool list, audit records
 // and construction errors hold no piece of 6 characters of the key; a result never holds the whole key (a result is
-// matched against whole secrets only, see test/gateway-whole-secret.test.ts). The round-7 counterexamples and keys
+// matched against whole secrets only, see test/gateway-whole-secret.test.ts). The round-7 countershipmondos and keys
 // spliced from real outputs.
 import { describe, expect, it } from 'vitest';
-import { createExampleGateway } from '../src/gateway.js';
+import { createShipmondoGateway } from '../src/gateway.js';
 import { visibleTexts } from '../src/key-admission.js';
 import { BASE } from './helpers.js';
 
@@ -43,9 +43,9 @@ function holdsKey(key: string, outputs: unknown[]): boolean {
  */
 async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unknown[]; results: unknown[] }> {
   const records: unknown[] = [];
-  let gw: ReturnType<typeof createExampleGateway>;
+  let gw: ReturnType<typeof createShipmondoGateway>;
   try {
-    gw = createExampleGateway({
+    gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey,
       baseUrl: BASE,
       fetchImpl: upstream,
@@ -57,7 +57,7 @@ async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unk
   }
   const results = [
     await gw.callTool('get_item', { itemId: 'i1' }, { caller: 'person-1', requestId: 'r1' }),
-    await gw.callTool('create_item', { name: 'n' }, { caller: 'person-1', requestId: 'r2' }),
+    await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' }, { caller: 'person-1', requestId: 'r2' }),
     await gw.callTool('get_item', { itemId: 'missing' }),
     await gw.callTool('no_such_tool', {}),
     await gw.callTool('get_item', { unknown: 1 }),
@@ -66,7 +66,7 @@ async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unk
 }
 
 describe('the sink check', () => {
-  it('holds for the round-7 counterexamples', async () => {
+  it('holds for the round-7 countershipmondos', async () => {
     for (const apiKey of [
       'riskLevelQz7pX2vK9mWb',
       'Zq7pX2visError9mWb4TnR',
@@ -84,12 +84,12 @@ describe('the sink check', () => {
 
   it('refuses a key that is not printable ASCII before anything is built from it', () => {
     for (const apiKey of ['URI malformedQz7pX2vK9mWb\uD800', 'Zq7pX2vK9mWb4TnRé', 'Zq7pX2 vK9mWb4TnR8y']) {
-      expect(() => createExampleGateway({ apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
+      expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl: BASE }), apiKey).toThrow(/key was refused/);
     }
   });
 
   it('refuses a key that shares a piece with the tool list', () => {
-    expect(() => createExampleGateway({ apiKey: 'riskLevelQz7pX2vK9mWb', baseUrl: BASE })).toThrow(/key was refused/);
+    expect(() => createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: 'riskLevelQz7pX2vK9mWb', baseUrl: BASE })).toThrow(/key was refused/);
   });
 
   it('holds for keys spliced from the outputs of a normal session', async () => {
@@ -120,17 +120,17 @@ describe('the sink check', () => {
 
 describe('failure texts', () => {
   it('replaces texts in failure lists of a successful answer, for reads and writes', async () => {
-    const gw = createExampleGateway({
+    const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: PLAIN,
       baseUrl: BASE,
       maxAttempts: 1,
       policy: { enableWrites: true },
       fetchImpl: async () => json({ data: { failures: ['Vendor diagnostic'], errors: ['Vendor diagnostic'] } }),
     });
-    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
+    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' })]) {
       expect(JSON.stringify(result)).not.toContain('Vendor');
       expect(result.structuredContent).toMatchObject({
-        data: { failures: [{ message: 'Example API request failed.' }], errors: [{ message: 'Example API request failed.' }] },
+        data: { failures: [{ message: 'Shipmondo API request failed.' }], errors: [{ message: 'Shipmondo API request failed.' }] },
       });
     }
   });
@@ -146,7 +146,7 @@ describe('round 8', () => {
     ] as const) {
       let caught: Error | undefined;
       try {
-        createExampleGateway({ apiKey, baseUrl });
+        createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey, baseUrl });
       } catch (error) {
         caught = error as Error;
       }
@@ -164,16 +164,16 @@ describe('round 8', () => {
       { data: { failures: [{ reason: 'Vendor diagnostic' }], errors: [{ code: 'Vendor diagnostic' }] } },
       { failures: [{ code: 'Vendor diagnostic' }] },
     ]) {
-      const gw = createExampleGateway({
+      const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1',
         apiKey: PLAIN,
         baseUrl: BASE,
         maxAttempts: 1,
         policy: { enableWrites: true },
         fetchImpl: async () => json(body),
       });
-      for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
+      for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { sku: 'SKU-1', name: 'n' })]) {
         expect(JSON.stringify(result)).not.toContain('Vendor');
-        expect(JSON.stringify(result.structuredContent)).toContain('"message":"Example API request failed."');
+        expect(JSON.stringify(result.structuredContent)).toContain('"message":"Shipmondo API request failed."');
       }
     }
   });
@@ -186,7 +186,7 @@ describe('round 8', () => {
       },
       async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.invalid/' } }),
     ] as Array<typeof fetch>) {
-      const gw = createExampleGateway({ apiKey: PLAIN, baseUrl: ADDRESS, allowCustomBaseUrl: true, maxAttempts: 1, fetchImpl });
+      const gw = createShipmondoGateway({ apiUser: 'uuuu-ssss-eeee-rrrr-1', apiKey: PLAIN, baseUrl: ADDRESS, allowCustomBaseUrl: true, maxAttempts: 1, fetchImpl });
       const result = await gw.callTool('get_item', { itemId: 'x' });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).not.toContain('vendor-name');

@@ -1,43 +1,90 @@
-# mcp-server-example
+# mcp-server-shipmondo
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for the Example API. It lets an MCP client (Claude or any other MCP-capable assistant) read data from the Example API and, when enabled, write to it.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Shipmondo](https://shipmondo.com) shipping API (v3). It lets an MCP client (Claude or any other MCP-capable assistant) find shipments and sales orders, compare prices, book shipments, labels, pickups and returns, and work with sales orders and items, through the account's own API user and key.
 
-> This is an independent, unofficial project. It is not developed, endorsed or supported by &lt;Vendor&gt;.
+> This is an independent, unofficial project. It is not developed, endorsed or supported by Shipmondo ApS.
 
 - Read-only by default; writes are opt-in per instance.
 - One set of upstream credentials per server instance; the server does no per-user authorization itself (see [Security model](#security-model)).
 - Two transports: stdio for local clients, stateless streamable HTTP for containers and gateways.
 - Embeddable: the `./gateway` export exposes the same tools, validation, policy and audit to a host application.
 
-<!-- template:start -->
-## Using this template
-
-This repository is a GitHub template for TypeScript MCP servers: a minimal working server for a fictional upstream API (two read tools, one of them with a fixed answer form, and one write tool) with hardened transports, client, policy, audit, tests and release workflows. After creating a repository from it, run `node scripts/rename.mjs <name> [PREFIX]` and follow [docs/NEW-SERVER.md](docs/NEW-SERVER.md). The rename removes this section; the checklist stays. Nothing is published from the template repository, or from a generated repository before the rename.
-<!-- template:end -->
-
 ## Tools
+
+Booking a shipment costs freight: Shipmondo draws the price from the account's balance or invoices it. Capturing, refunding and voiding a sales order's payment go through the order's payment gateway and are marked `movesMoney` in the gateway catalog; a refund goes back the way the payment came, and no tool can choose who receives money. Deleting a sales order is refused unless it has had no effect yet (no fulfillment, nothing shipped, no payment linked, not even a voided one); the order is read right before the delete, and an answer that cannot be read is refused.
+
+Not included: webhooks, carrier agreement setup and other account settings, the delivery checkout endpoints (they use a separate checkout key), and creating or changing shipment drafts and bulk waybills.
 
 | Tool | Purpose |
 |---|---|
-| `example_get_item` | Fetch one item by id. |
-| `example_get_invoice` | Fetch one invoice by id, in a fixed form (dates ISO 8601, total as a decimal string with the currency). |
-| `example_create_item` *(write)* | Create an item. |
-| `example_create_items` *(write, batch)* | Create up to 200 items in one call, one request per row. |
-| `example_set_item_prices` *(write, batch)* | Set the price of up to 200 items in one call, through the API's batch endpoint. |
+| `shipmondo_check_connection` | Check that the API user and key work: answers the account's company name. |
+| `shipmondo_get_account` | The account's company details: name, address, VAT number and contact. |
+| `shipmondo_get_balance` | The account's prepaid balance, which shipments are paid from, in a fixed form. |
+| `shipmondo_list_balance_movements` | Movements on the balance, newest first: what each shipment, invoice or payment request cost and each top-up, with the balance after it. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_payment_requests` | Shipmondo's payment requests to the account (invoices for freight and subscription). Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_staff_accounts` | The people with a login to the account, to assign a sales order to someone. |
+| `shipmondo_list_shipments` | Find shipments, newest first, in a short fixed form: carrier, package number for tracking, receiver, parcels, price and whether it is a return. Filter by order number, package number, reference, carrier, receiver country or creation time. |
+| `shipmondo_get_shipment` | One shipment in full: parties, parcels with package numbers, services, price, service point and customs. |
+| `shipmondo_get_shipment_labels` | The shipping labels of one shipment as a base64 file, to print or send on. |
+| `shipmondo_get_end_of_day_list` | A carrier's end of day list (the shipments handed over in a period) as a base64 PDF. |
+| `shipmondo_create_shipment` *(write)* | Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. Booking a shipment costs freight: the price is drawn from the account balance or invoiced by Shipmondo. |
+| `shipmondo_cancel_shipment` *(write)* | Cancel a shipment at Shipmondo and, where possible, at the carrier, before it is handed over. The answer says whether the carrier cancelled it and whether it was refunded. |
+| `shipmondo_print_document` *(write)* | Print a shipment's label, a pick list, a fulfillment, a proforma invoice or a waybill on a printer connected through Shipmondo's print client (list_printers). |
+| `shipmondo_list_carriers` | The carriers available for a receiver country (and sender country). |
+| `shipmondo_list_shipping_products` | The shipping products that can be booked, with their codes, services, required fields, weight limits and whether a service point is needed. Filter by carrier and countries. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_package_types` | Package types (pallets and others) that parcels can be given. |
+| `shipmondo_get_shipping_quotes` | Compare prices: the products that can carry these parcels from the sender to the receiver, with price and currency. Books nothing. |
+| `shipmondo_find_pickup_points` | Service points (parcel shops and lockers) of a carrier near an address, with opening hours and distance. |
+| `shipmondo_list_pickup_requests` | Pickups booked with a carrier, with date, window, status and confirmation number. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_create_pickup_request` *(write)* | Book a carrier to pick up shipments at an address within a time window (DHL Express, UPS, FedEx, Geodis, DHL Freight, PostNord, Bring, DB Schenker). |
+| `shipmondo_list_return_portals` | The account's return portals, where customers make their own returns. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_return_shipments` | Returns made in one return portal, newest first, in the short form of list_shipments. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_sales_orders` | Sales orders from the webshops and the API, with order, fulfillment and payment status, lines and addresses. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_get_sales_order` | One sales order with lines, addresses, payment and status; with includeFulfillments also what has been packed and shipped. |
+| `shipmondo_list_packagings` | The packagings (boxes) sales orders can be packed in. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_shipment_templates` | Shipment templates: the product, services and sender a sales order is shipped with. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_shipment_drafts` | Shipments saved as drafts and not yet booked. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_create_sales_order` *(write)* | Create a sales order (an order from somewhere other than a connected webshop, e.g. by phone): order number, delivery address, lines and totals. |
+| `shipmondo_update_sales_order` *(write)* | Change a sales order: its status (open, on_hold, cancelled), delivery address, shipment template, packaging, tags or the person it is assigned to. Only the fields given change. |
+| `shipmondo_set_sales_order_note` *(write)* | Set the internal note of a sales order (at most 256 characters). |
+| `shipmondo_hold_sales_order` *(write)* | Put a sales order on hold, so it is not packed or shipped. |
+| `shipmondo_resume_sales_order` *(write)* | Take a sales order off hold. |
+| `shipmondo_ship_sales_order` *(write)* | Book the shipment of a sales order with its shipment template; a fulfillment of the whole order is made if there is none. Booking a shipment costs freight: the price is drawn from the account balance or invoiced by Shipmondo. |
+| `shipmondo_ship_sales_orders` *(write, batch)* | Book the shipments of up to 100 sales orders in one call, each with its shipment template, one request per order. Every row is checked before anything is sent; the answer has one outcome per row (ok, failed with the reason, or unknown: may have been booked). Repeat only rows that failed. Booking a shipment costs freight: the price is drawn from the account balance or invoiced by Shipmondo. |
+| `shipmondo_create_fulfillment` *(write)* | Register that lines of a sales order are packed (all or part), optionally as fulfilled by a third party. |
+| `shipmondo_ship_fulfillment` *(write)* | Book the shipment of one fulfillment (a partial delivery). Booking a shipment costs freight: the price is drawn from the account balance or invoiced by Shipmondo. |
+| `shipmondo_mark_sales_order_paid` *(write)* | Register that a sales order is paid (paid outside a payment gateway, e.g. by bank transfer). Moves no money. |
+| `shipmondo_delete_sales_order` *(write)* | Delete a sales order that has had no effect yet: no fulfillment, nothing shipped and no payment linked. The order is read right before; otherwise it is refused and nothing changes (cancel it instead). Cannot be undone. |
+| `shipmondo_capture_payment` *(write, moves money)* | Capture the authorized payment of a sales order through its payment gateway, all or part. The money goes to the company as the payment was made. |
+| `shipmondo_refund_payment` *(write, moves money)* | Pay back all or part of a sales order's captured payment through its payment gateway, to the payer the way it was paid. |
+| `shipmondo_void_payment` *(write, moves money)* | Cancel the authorized, not yet captured payment of a sales order, so the reserved amount is released to the payer. |
+| `shipmondo_list_items` | Items (products) with SKU, barcode, storage location, weight and customs data. Filter by SKU, name or barcode. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_get_item` | One item by id. |
+| `shipmondo_create_item` *(write)* | Create an item with SKU and name, and optionally barcode, storage location, weight and customs data. |
+| `shipmondo_create_items` *(write, batch)* | Create up to 200 items in one call, one request per item. Every row is checked before anything is sent; the answer has one outcome per row (ok, failed with the reason, or unknown: may have been created). Repeat only rows that failed. |
+| `shipmondo_update_item` *(write)* | Change an item's name, barcode, storage location, weight or customs data. Only the fields given change. |
+| `shipmondo_get_statistics` | Totals and time series for a period: shipments, sales orders, order lines, fulfillments or invoices, grouped by up to two dimensions (e.g. carrier_code, receiver_country) with chosen metrics (default count). get_statistics_options lists the dimensions and metrics. |
+| `shipmondo_get_statistics_options` | The dimensions and metrics get_statistics can use for each kind. |
+| `shipmondo_list_printers` | Printers connected through Shipmondo's print client, by computer. |
+| `shipmondo_list_bulk_waybills` | Bulk waybills: one consignment note for many pallets or parcels. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_bookkeeping_integrations` | The accounting systems the account sends sales to. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_list_payment_gateways` | The payment gateways connected to the account, which capture and refund go through. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+
+List tools answer one page (`page`, `perPage` at most 50) with `page`, `perPage`, `totalCount` and `totalPages` from Shipmondo's pagination headers.
 
 ## Quick start
 
-Requires Node.js 22 or later and an API key for the Example API.
+Requires Node.js 22 or later and an API user and key from a Shipmondo account (Settings > Integrations > API).
 
 ```bash
-npx <npm-package>
+npx mcp-server-shipmondo
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/borgels/mcp-server-example.git
-cd mcp-server-example
+git clone https://github.com/borgels/mcp-server-shipmondo.git
+cd mcp-server-shipmondo
 npm ci
 npm run build
 ```
@@ -45,9 +92,9 @@ npm run build
 Claude Code:
 
 ```bash
-claude mcp add example \
-  --env EXAMPLE_API_KEY=<key> --env EXAMPLE_BASE_URL=<base url> \
-  -- npx -y <npm-package>
+claude mcp add shipmondo \
+  --env SHIPMONDO_API_USER=<api user> --env SHIPMONDO_API_KEY=<api key> \
+  -- npx -y mcp-server-shipmondo
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -55,12 +102,12 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 ```json
 {
   "mcpServers": {
-    "example": {
+    "shipmondo": {
       "command": "npx",
-      "args": ["-y", "<npm-package>"],
+      "args": ["-y", "mcp-server-shipmondo"],
       "env": {
-        "EXAMPLE_API_KEY": "<key>",
-        "EXAMPLE_BASE_URL": "<base url>"
+        "SHIPMONDO_API_USER": "<api user>",
+        "SHIPMONDO_API_KEY": "<api key>"
       }
     }
   }
@@ -69,21 +116,21 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 
 ### Docker and HTTP
 
-Images are published to `ghcr.io/borgels/mcp-server-example`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
+Images are published to `ghcr.io/borgels/mcp-server-shipmondo`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
 
 ```bash
 TOKEN=$(openssl rand -hex 32); echo "$TOKEN"
-docker run -d --name example-mcp -p 127.0.0.1:3000:3000 \
-  -e EXAMPLE_API_KEY=<key> \
-  -e EXAMPLE_BASE_URL=<base url> \
+docker run -d --name shipmondo-mcp -p 127.0.0.1:3000:3000 \
+  -e SHIPMONDO_API_USER=<api user> \
+  -e SHIPMONDO_API_KEY=<api key> \
   -e MCP_HTTP_TOKEN="$TOKEN" \
-  ghcr.io/borgels/mcp-server-example:latest
+  ghcr.io/borgels/mcp-server-shipmondo:latest
 
-claude mcp add --transport http example http://127.0.0.1:3000/mcp \
+claude mcp add --transport http shipmondo http://127.0.0.1:3000/mcp \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-To keep an audit log in the container, mount a writable directory and point `EXAMPLE_AUDIT_LOG` into it (e.g. `-v example-audit:/audit -e EXAMPLE_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
+To keep an audit log in the container, mount a writable directory and point `SHIPMONDO_AUDIT_LOG` into it (e.g. `-v shipmondo-audit:/audit -e SHIPMONDO_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
 
 Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start on a non-loopback address without a token of at least 32 characters. It does not terminate TLS; run it behind a reverse proxy or gateway that does.
 
@@ -95,20 +142,21 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_API_KEY` | – | **Required.** API key. |
-| `EXAMPLE_BASE_URL` | – | **Required.** Base URL of the API. Must be `https` (loopback `http` is allowed for local mocks). |
-| `EXAMPLE_ALLOW_CUSTOM_BASE_URL` | `false` | Allow a base URL outside the hosts the server expects, when such a list is configured. |
-| `EXAMPLE_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
-| `EXAMPLE_MAX_CONCURRENCY` | `4` | Maximum concurrent upstream requests. |
-| `EXAMPLE_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
+| `SHIPMONDO_API_USER` | – | **Required.** API user (the user name of the API credential). |
+| `SHIPMONDO_API_KEY` | – | **Required.** API key (the password of the API credential). Both are sent as HTTP Basic. |
+| `SHIPMONDO_BASE_URL` | `https://app.shipmondo.com/api/public/v3` | Base URL of the API. The sandbox is `https://sandbox.shipmondo.com/api/public/v3`. Must be `https` on shipmondo.com (loopback `http` is allowed for local mocks). |
+| `SHIPMONDO_ALLOW_CUSTOM_BASE_URL` | `false` | Allow a base URL outside shipmondo.com. |
+| `SHIPMONDO_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
+| `SHIPMONDO_MAX_CONCURRENCY` | `4` | Maximum concurrent upstream requests. |
+| `SHIPMONDO_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
 
 ### Access control
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_ENABLE_WRITES` | `false` | Enable the write tools. |
-| `EXAMPLE_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `example_` prefix. |
-| `EXAMPLE_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
+| `SHIPMONDO_ENABLE_WRITES` | `false` | Enable the write tools. |
+| `SHIPMONDO_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `shipmondo_` prefix. |
+| `SHIPMONDO_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
 
 ### HTTP transport
 
@@ -129,21 +177,21 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 A host application can run the tools in-process instead of over MCP:
 
 ```ts
-import { createExampleGateway, exampleToolCatalog } from '<npm-package>/gateway';
+import { createShipmondoGateway, shipmondoToolCatalog } from 'mcp-server-shipmondo/gateway';
 
-const gateway = createExampleGateway({ apiKey: tenant.apiKey, baseUrl: tenant.baseUrl });
-const result = await gateway.callTool('get_item', { itemId: 'i1' }, { caller: 'user@example.test' });
+const gateway = createShipmondoGateway({ apiUser: tenant.apiUser, apiKey: tenant.apiKey });
+const result = await gateway.callTool('list_shipments', { orderId: '1042' }, { caller: 'person@example.test' });
 ```
 
-- **Explicit credentials.** `apiKey` and `baseUrl` are required; a missing value throws when the gateway is created. A gateway never reads `EXAMPLE_API_KEY` or `EXAMPLE_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
+- **Explicit credentials.** `apiUser` and `apiKey` are required; a missing value throws when the gateway is created. `baseUrl` defaults to the production API (`SANDBOX_BASE_URL` is exported for the sandbox). A gateway never reads `SHIPMONDO_API_USER`, `SHIPMONDO_API_KEY` or `SHIPMONDO_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
 - **Several tenants in one process.** Create one gateway per set of credentials. Each instance redacts error text, tool results and audit records with its own key only; no secret is kept in a process-wide registry, and a dropped instance releases its key.
-- **Instance policy from the host.** Pass `policy` to `createExampleGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `EXAMPLE_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `EXAMPLE_ENABLE_WRITES`, `EXAMPLE_DISABLED_TOOLS`, `EXAMPLE_AUDIT_LOG` or `EXAMPLE_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`EXAMPLE_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
+- **Instance policy from the host.** Pass `policy` to `createShipmondoGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `SHIPMONDO_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `SHIPMONDO_ENABLE_WRITES`, `SHIPMONDO_DISABLED_TOOLS`, `SHIPMONDO_AUDIT_LOG` or `SHIPMONDO_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`SHIPMONDO_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
 - **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON, as the MCP specification recommends (many clients read only the text). The JSON is built from the redacted result, so it holds exactly `structuredContent`. An error result has only its text (a batch in which every row failed also keeps its outcome per row in `structuredContent`), and, when the upstream API answered with an HTTP error, `failure: { httpStatus, requestId? }`: the status, and the vendor's request id from a response header (`REQUEST_ID_HEADERS` in `src/errors.ts`) only when it is a hex id of 8 to 64 characters (one run of hex digits, or groups of four or more joined by single hyphens, as in a UUID) and does not hold the shape of a personal number. A host can count failures from it without reading their text. Never the response body, the vendor's error code or message.
 - **Answers in a fixed form.** A tool that declares an output form (`outputSchema` in the catalog and on `gateway.tools`, JSON Schema with an object root) returns its data as `structuredContent` in exactly that form: amounts as decimal strings with exactly two decimals and an ISO 4217 currency code (or integers in minor units, named so, also for a currency with 0 or 3 decimals), dates as ISO 8601, a value the vendor did not give as `null`. A host can list the form to its clients and check each answer against it. Over MCP the server checks the answer itself before it sends `structuredContent`; one that does not fit is never refused, it goes on as text only behind a note that the call succeeded, marked as an error for the protocol only (a client with the form refuses a successful answer without `structuredContent`). A tool without a form passes the vendor's data on as before.
-- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). A handler reads it with `currentActAs()` and makes the call's changes as the person's own user in the system, found by that email (a header or a user field, as the vendor documents it). When the person has no single active user there, or the key may not act for others, the handler throws `ActAsRefusedError` and the result is an error with `actAsRefused` (`no_user`, `not_permitted`) and a fixed text: a change is never made as the key's own user instead. A malformed `actAs` refuses the call (`invalid`) before anything is sent. Whether a read also goes as the person is decided per server and written in its README. The server adds the email to no audit record, text or field of its own; data the system returns is passed on as it is. Only an absent `actAs` means no person (`null` is refused). Without `actAs` every call runs as the key's own user. The example API has no users, so the example tools only carry the context; see a server with users (for example Zammad's `From` header) for a full implementation.
+- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). A handler reads it with `currentActAs()` and makes the call's changes as the person's own user in the system, found by that email (a header or a user field, as the vendor documents it). When the person has no single active user there, or the key may not act for others, the handler throws `ActAsRefusedError` and the result is an error with `actAsRefused` (`no_user`, `not_permitted`) and a fixed text: a change is never made as the key's own user instead. A malformed `actAs` refuses the call (`invalid`) before anything is sent. Whether a read also goes as the person is decided per server and written in its README. The server adds the email to no audit record, text or field of its own; data the system returns is passed on as it is. Only an absent `actAs` means no person (`null` is refused). Without `actAs` every call runs as the key's own user. Shipmondo's API cannot act for a staff account, so every call runs as the account of the API user, and the tools only carry the context.
 - **Changes in batch.** A batch tool changes many independent rows in one call (`src/batch.ts`): its input is `items`, 1 to 200 rows (`MAX_BATCH_ITEMS`; a tool may set a lower limit for its API, never a higher one). Every row is checked before anything is sent (its schema, then the tool's own check, such as two rows for the same record); one bad row and nothing is sent, and the error names the row (`items[3].price`). Where the API has a batch endpoint the rows go through it, split into the vendor's own chunk size; otherwise each row is its own request, at most 4 at a time (`BATCH_CONCURRENCY`). After a 401, 403 or 429 the rows not yet sent are not sent. The answer's `structuredContent` has `total`, `ok`, `failed`, `unknown` and `items`, one outcome per row by its `index`: `ok`, `failed` (certainly not carried out, with the reason: never sent, or its write request itself was refused with a 4xx other than 408) or `unknown` (a timeout, a 3xx, a 408 or a 5xx on the write, or any error from a request after the write: it may have been carried out, so check it before repeating it). A server marks the one request that writes a row with `rowWrite`; an error from any other request leaves the row `unknown`. The person to act as is resolved once, before the rows are sent. A result withheld by the key check says that the rows may have been carried out. The text says first what happened to the rows; it says that the call changed nothing only when every row failed, and only then is the result an error. The catalog marks a batch tool with `batch: { itemsField: 'items', maxItems, itemLogFields }`: `itemLogFields` names the fields of a row a host may log (ids, numbers, amounts; never free text), so a host can write one log line per row before it calls the tool and one outcome per row after it. For the host's permission check a batch is one call to one tool.
-- **Tool catalog.** `exampleToolCatalog` is a frozen list of every tool: `name` (without the `example_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `batch` (only on a batch tool, see above), `functions` (the business functions it carries out, see below), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `exampleGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
-- **Business functions.** Every tool says which business functions it carries out against the vendor's API: `functions` on the tool definition, in the catalog and on `gateway.tools`, with ids from the shared, versioned list in `src/functions.ts` (`supplier.create`, `supplier.bank_details`, `payment.approve`, `payment.execute`, `payment.refund`, `payment.register`, `ledger.post`, `invoice.issue`, `credit_note.issue`, `payroll.change`, `user.create`, `user.assign_role`, `user.grant_admin`). A host uses them to warn about segregation of duties, for example that one person can both create a supplier and pay it. A read tool has `functions: []`. A write tool that carries out none of them also has `[]`, with a comment saying so (all the example tools do). A tool that does two names both: one that creates a supplier together with its bank details has `['supplier.create', 'supplier.bank_details']`, and one that sends an invoice and posts it has `['invoice.issue', 'ledger.post']`. An id never changes meaning: a changed function gets a new id and the old one is marked `deprecated`; the list only grows, and each change raises `FUNCTIONS_VERSION`. `exampleServerInfo` says which version of the list the tools are labelled against (`functionsVersion`) and, when it is known, the vendor's API version (`vendorApi`, null for the Example API), so a host can see when either changes. The conformance test runs `functionLabelProblems` on the catalog: a tool without `functions`, an unknown or deprecated id, or a function on a read tool fails it.
+- **Tool catalog.** `shipmondoToolCatalog` is a frozen list of every tool: `name` (without the `shipmondo_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `batch` (only on a batch tool, see above), `functions` (the business functions it carries out, see below), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `shipmondoGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
+- **Business functions.** Every tool says which business functions it carries out against the vendor's API: `functions` on the tool definition, in the catalog and on `gateway.tools`, with ids from the shared, versioned list in `src/functions.ts` (`supplier.create`, `supplier.bank_details`, `payment.approve`, `payment.execute`, `payment.refund`, `payment.register`, `ledger.post`, `invoice.issue`, `credit_note.issue`, `payroll.change`, `user.create`, `user.assign_role`, `user.grant_admin`). A host uses them to warn about segregation of duties, for example that one person can both create a supplier and pay it. A read tool has `functions: []`. A write tool that carries out none of them also has `[]`, with a comment saying so (most Shipmondo tools do; `mark_sales_order_paid` registers a payment, `capture_payment` carries one out and `refund_payment` pays one back). A tool that does two names both: one that creates a supplier together with its bank details has `['supplier.create', 'supplier.bank_details']`, and one that sends an invoice and posts it has `['invoice.issue', 'ledger.post']`. An id never changes meaning: a changed function gets a new id and the old one is marked `deprecated`; the list only grows, and each change raises `FUNCTIONS_VERSION`. `shipmondoServerInfo` says which version of the list the tools are labelled against (`functionsVersion`) and, when it is known, the vendor's API version (`vendorApi`, `v3` for the Shipmondo API), so a host can see when either changes. The conformance test runs `functionLabelProblems` on the catalog: a tool without `functions`, an unknown or deprecated id, or a function on a read tool fails it.
 
 ## Threat model
 
@@ -211,7 +259,7 @@ on as the API returned them.
 - **One shared identity.** Every caller acts with the rights of the configured API key. Give it the least rights that work and rotate it regularly.
 - **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, holds the bearer token, and is the only network path to the server. Hosts can also embed the tools through the `./gateway` module export and pass the caller identity into the audit log.
 - **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the API key can see. To separate data, run several instances with different keys.
-- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses non-GET requests. When `EXAMPLE_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
+- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses non-GET requests. When `SHIPMONDO_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
 - **No answers are kept.** What the API answers is passed on to the caller and never stored or cached, not even briefly in memory: every call asks the API again. Rate limits are handled by retrying within a budget, not by reusing an earlier answer. The conformance test (`test/conformance.test.ts`) flags a cache in `src/`.
 - **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to it. Tool results label it as data; clients that combine this server with other tools should treat it accordingly.
 - **The API key stays on the API origin.** Redirects are never followed, the base URL must use `https`, and error messages and audit records are redacted (by each instance, with that instance's key) and size-capped. See the threat model above for what is and is not guaranteed.
@@ -235,8 +283,8 @@ Project layout:
 
 | Path | Contents |
 |---|---|
-| `src/tools/example.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
-| `src/example/` | Upstream client, API calls, policy, audit, tool annotations. |
+| `src/tools/shipmondo.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
+| `src/shipmondo/` | Upstream client, API calls, policy, audit, tool annotations. |
 | `src/transports/` | stdio and HTTP entry points; HTTP auth, origin and host checks. |
 | `src/gateway.ts` | Embeddable entry point (`./gateway` export). |
 | `src/config-env.ts` | Validated environment readers. |
@@ -256,7 +304,7 @@ The code is source-available under the [Functional Source License, Version 1.1, 
 In plain words:
 
 - **Allowed:** reading the code, running it, changing it, using it inside your own organisation (also commercially), using it for non-commercial education and research, and contributing changes back.
-- **Not allowed:** making it, or something built from it, available to others as a commercial product or service that competes with it, for example a hosted service with the same functionality.
+- **Not allowed:** making it, or something built from it, available to others as a commercial product or service that competes with it, for shipmondo a hosted service with the same functionality.
 - **Becomes Apache-2.0:** each version is also licensed under the Apache License 2.0 from two years after it is released.
 
 The terms in [LICENSE](LICENSE) are what apply; this summary does not replace them.
