@@ -256,6 +256,25 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   list_bulk_waybills: {},
   list_bookkeeping_integrations: {},
   list_payment_gateways: {},
+  get_shipping_overview: { from: '2026-12-08', to: '2026-12-08' },
+  get_shipment_draft: { draftId: '12' },
+  create_shipment_draft: { productCode: 'GLSDK_SD', sender: ADDRESS, receiver: ADDRESS, parcels: [{ weightGrams: 1000 }] },
+  update_shipment_draft: { draftId: '12', reference: 'Ordre 1001' },
+  delete_shipment_draft: { draftId: '9' },
+  get_bulk_waybill: { waybillId: '5' },
+  create_bulk_waybill: { carrierCode: 'pdk', sender: ADDRESS, receiver: ADDRESS, packages: [{ productCode: 'PDK_PL', packageType: 'PALLET', amount: 2, weightGrams: 400000 }] },
+  close_bulk_waybill: { waybillId: '5' },
+  list_load_carriers: { waybillId: '5' },
+  add_load_carrier: { waybillId: '5', packageType: 'PALLET' },
+  cancel_fulfillment: { fulfillmentId: '3' },
+  get_labels: { shipmentIds: ['42', '43'] },
+  get_shipment_waybill: { shipmentId: '42' },
+  get_letter_waybill: { carrierCode: 'bring', from: '2026-12-01T00:00:00Z', to: '2026-12-01T23:59:59Z' },
+  get_shipment_qr_code: { shipmentId: '42' },
+  get_shipment_requirements: { productCode: 'GLSDK_SD', senderCountry: 'DK', receiverCountry: 'DE' },
+  list_service_point_types: { productCode: 'GLSDK_SD', countryCode: 'DK' },
+  get_tracking_coverage: { carrierCode: 'gls' },
+  print_documents: { hostName: 'LAGER-PC', jobs: [{ documentType: 'shipment', documentId: '42', printerName: 'Zebra', labelFormat: '10x19_zpl' }] },
 };
 
 describe('tool catalog', () => {
@@ -271,7 +290,7 @@ describe('tool catalog', () => {
       expect(upstream.length).toBeGreaterThan(0);
       for (const operation of upstream) {
         // A read is a GET, or the price quote, which is a POST that changes nothing.
-        expect(operation.access === 'read' ? operation.method === 'GET' || ['/quotes/list', '/quotes'].includes(operation.path) : true).toBe(true);
+        expect(operation.access === 'read' ? operation.method === 'GET' || ['/quotes/list', '/quotes', '/shipments/schema'].includes(operation.path) : true).toBe(true);
         if (entry.riskLevel === 'read') {
           expect(operation.access).toBe('read');
         }

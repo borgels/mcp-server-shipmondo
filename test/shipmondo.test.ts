@@ -195,6 +195,7 @@ describe('the catalog', () => {
   it('marks exactly the payment gateway changes and the freight bookings as moving money', () => {
     expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual([
       'capture_payment',
+      'close_bulk_waybill',
       'create_return_label',
       'create_shipment',
       'refund_payment',
@@ -222,6 +223,7 @@ describe('the read-only client', () => {
   it('allows the quote POST and nothing else', async () => {
     const inner = {
       get: async () => 'got',
+      getOnce: async () => 'got once',
       getPage: async () => ({ items: [], page: 1, perPage: 20, totalCount: 0, totalPages: 1 }),
       post: async () => 'posted',
       patch: async () => 'patched',

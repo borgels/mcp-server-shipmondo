@@ -4,7 +4,7 @@ Every tool the server offers. The write tools run only when writes are on ([conf
 
 Booking a shipment costs freight: Shipmondo draws the price from the account's balance or invoices it. See "Buying freight" below. Capturing, refunding and voiding a sales order's payment go through the order's payment gateway and are marked `movesMoney` in the gateway catalog; a refund goes back the way the payment came, and no tool can choose who receives money. Deleting a sales order is refused unless it has had no effect yet: created with `create_sales_order` (a webshop's order is never deleted, since the shop would send it again or lose track of it), open, held or cancelled, no fulfillment, nothing shipped (`shipped_percent` present and 0), no payment linked, not even a voided one; the order is read right before the delete, and an answer that cannot be read is refused.
 
-Not included: webhooks, carrier agreement setup and other account settings, the delivery checkout endpoints (they use a separate checkout key), and creating or changing shipment drafts and bulk waybills.
+Not included: webhooks, carrier agreement setup (`/setups/carriers`) and other account settings, the delivery checkout endpoints (they use a separate checkout key), uploading documents to a shipment (`/documents/upload` is a direct upload of the file's bytes, which an AI assistant does not hold), and processing a pick barcode (`/sales_orders/barcode` runs whatever the account's pick settings say, which may book freight; ship a sales order with `ship_sales_order` instead).
 
 | Tool | Purpose |
 |---|---|
@@ -34,7 +34,7 @@ Not included: webhooks, carrier agreement setup and other account settings, the 
 | `shipmondo_create_pickup_request` *(write)* | Book a carrier to pick up shipments at an address within a time window (DHL Express, UPS, FedEx, Geodis, DHL Freight, PostNord, Bring, DB Schenker). |
 | `shipmondo_list_return_portals` | The account's return portals, where customers make their own returns. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_return_shipments` | Returns made in one return portal, newest first, in the short form of list_shipments. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
-| `shipmondo_list_unshipped_orders` | The sales orders still to ship: open, processing, packed or on hold and not fully shipped, newest first, in the short form of list_sales_orders. The server reads up to pages x 25 orders (Shipmondo cannot filter on status) and says when there are more; narrow with createdFrom or read on with fromPage. |
+| `shipmondo_list_unshipped_orders` | The sales orders still to ship: open, processing, packed or on hold and not fully shipped (with `payment`, only those paid, or paid or authorized), newest first, in the short form of list_sales_orders. The server reads up to pages x 25 orders (Shipmondo cannot filter on status) and says when there are more; narrow with createdFrom or read on with fromPage. |
 | `shipmondo_find_order` | Find an order by the webshop's order number, the customer's e-mail or a package number, and get in one answer the order, its shipments with tracking links, and its returns (with the reasons and comments the customer gave). Give exactly one of orderNumber, customerEmail and packageNumber. At most 3 orders and 5 shipments per order. |
 | `shipmondo_list_sales_orders` | Sales orders from the webshops and the API, in a short fixed form: order, fulfillment and payment status, totals, and what the webshop and its customer wrote (addresses, note) as external text. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Lines are in get_sales_order. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_get_sales_order` | One sales order in a fixed form: status, totals, lines (at most 100), what has been packed and shipped, and what the webshop and its customer wrote (addresses, note) as external text. With includeFulfillments, the fulfillments are also read with their lines and return comments. |
@@ -67,12 +67,31 @@ Not included: webhooks, carrier agreement setup and other account settings, the 
 | `shipmondo_list_bulk_waybills` | Bulk waybills: one consignment note for many pallets or parcels. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_bookkeeping_integrations` | The accounting systems the account sends sales to. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_payment_gateways` | The payment gateways connected to the account, which capture and refund go through. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
+| `shipmondo_get_shipping_overview` | What was shipped in a period in one answer: shipments, returns, parcels and the sum of their prices, per carrier and per receiver country. Reads up to 500 shipments and says when there were more; a bare end date includes the whole day. |
+| `shipmondo_get_shipment_draft` | One shipment draft (a shipment prepared but not booked): product, services, parties and parcels. |
+| `shipmondo_create_shipment_draft` *(write)* | Prepare a shipment as a draft without booking it. Nothing is booked and nothing costs money; a person checks the draft and books it in Shipmondo. |
+| `shipmondo_update_shipment_draft` *(write)* | Change a shipment draft; only the fields given change. Books nothing. |
+| `shipmondo_delete_shipment_draft` *(write)* | Delete (archive) a shipment draft. A draft was never booked; it is read right before, and refused when it cannot be read. |
+| `shipmondo_get_bulk_waybill` | One bulk waybill: carrier, status, sender, receiver and the shipment with its routing labels. |
+| `shipmondo_create_bulk_waybill` *(write)* | Open a bulk waybill with Bring or PostNord. Always created open: nothing is booked until it is closed. Bring needs the loading date and the Bring terminal. |
+| `shipmondo_close_bulk_waybill` *(write, costs money, moves money)* | Close an open bulk waybill: Shipmondo books its routing labels, and the waybill and labels are attached as PDF files. Under the freight guards (no second close within 10 minutes; counts as one booking). |
+| `shipmondo_list_load_carriers` | The load carriers on a PostNord bulk waybill. |
+| `shipmondo_add_load_carrier` *(write)* | Add a pallet, cage, box or envelope to an open PostNord bulk waybill. |
+| `shipmondo_cancel_fulfillment` *(write)* | Cancel a packing that has not been shipped, so the lines can be packed again. |
+| `shipmondo_get_labels` | The labels of up to 25 shipments in one call, attached as files. |
+| `shipmondo_get_shipment_waybill` | The waybill of one shipment, where the carrier gives one, as a PDF file. |
+| `shipmondo_get_letter_waybill` *(write)* | The waybill for letter products handed over in a period, as a PDF file. For Deutsche Post and DHL Parcel, giving bags or containers closes the open order with the carrier. |
+| `shipmondo_get_shipment_qr_code` | The QR code of a shipment booked with the QR code service, as a file. |
+| `shipmondo_get_shipment_requirements` | Which fields a shipment needs for a product, route and services. Books nothing. |
+| `shipmondo_list_service_point_types` | The kinds of service point a product can deliver to in a country. |
+| `shipmondo_get_tracking_coverage` | The carriers and routes Shipmondo tracks, and where it warns about delays. |
+| `shipmondo_print_documents` *(write)* | Print up to 50 documents in order on one computer's printers through Shipmondo's print client. |
 
 List tools answer one page (`page`, `perPage` at most 50) with `page`, `perPage`, `totalCount` and `totalPages` from Shipmondo's pagination headers.
 
 ## Buying freight
 
-The tools that book a shipment (`create_shipment`, `create_return_label`, `ship_sales_order`, `ship_sales_orders`, `ship_fulfillment`) are marked `costsMoney` and `movesMoney` in the gateway catalog (buying freight spends the account's money, so a host's rules for money apply to them), and hold these guards whatever the host decides:
+The tools that book a shipment (`create_shipment`, `create_return_label`, `ship_sales_order`, `ship_sales_orders`, `ship_fulfillment`, and `close_bulk_waybill`, which books the routing labels) are marked `costsMoney` and `movesMoney` in the gateway catalog (buying freight spends the account's money, so a host's rules for money apply to them), and hold these guards whatever the host decides:
 
 - **The price is in the answer.** `create_shipment` asks Shipmondo for the exact price first (`POST /quotes`) and gives it with the price charged; a quote that fails does not stop the booking. A booking through a shipment template gives each shipment it made, read back with its price.
 - **No repeated booking.** The same booking within 10 minutes (same receiver, reference and product; or the same sales order or fulfillment) is refused, and nothing is sent, unless the call says `allowDuplicate: true`. A booking is held before it is sent, so of two equal calls at the same time only one goes through. A booking Shipmondo refused (a 4xx) is let go and may be repeated at once; one whose outcome is unknown may not. The guard keeps only a hash of the booking and its account, in the process, for the 10 minutes.

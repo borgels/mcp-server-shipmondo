@@ -66,7 +66,7 @@ export const UPSTREAM_HOST_SUFFIXES: readonly string[] = ['shipmondo.com'];
  * POST requests a read-only tool may make: they read and change nothing (price quotes: a list, or one product). Every other POST, PUT, PATCH
  * and DELETE is refused to a read-only tool.
  */
-export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list', '/quotes'];
+export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list', '/quotes', '/shipments/schema'];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_RESPONSE_BYTES_LIMIT = 100 * 1024 * 1024;
@@ -129,6 +129,8 @@ export interface Page<T> {
 
 export interface UpstreamClient {
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
+  /** A GET that changes something at Shipmondo (the letter waybill closes an order): sent once, never retried. */
+  getOnce<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
   /** A GET of a list, with the pagination headers (X-Current-Page, X-Per-Page, X-Total-Count, X-Total-Pages). */
   getPage<T>(path: string, query?: Record<string, QueryValue>): Promise<Page<T>>;
   post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>;
@@ -153,6 +155,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
   };
   return {
     get: (path, query) => client.get(path, query),
+    getOnce: refuse('GET that changes something'),
     getPage: (path, query) => client.getPage(path, query),
     post: async <T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T> => {
       if (!READ_ONLY_POSTS.includes(path)) return refuse('POST')() as Promise<T>;
@@ -233,6 +236,10 @@ export class ShipmondoClient implements UpstreamClient {
     return this.request<T>('GET', this.buildUrl(path, query));
   }
 
+  async getOnce<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
+    return this.request<T>('GET', this.buildUrl(path, query), undefined, undefined, true);
+  }
+
   async getPage<T>(path: string, query?: Record<string, QueryValue>): Promise<Page<T>> {
     let headers: Headers | undefined;
     const items = await this.request<T>('GET', this.buildUrl(path, query), undefined, h => {
@@ -298,7 +305,7 @@ export class ShipmondoClient implements UpstreamClient {
     };
   }
 
-  private async request<T>(method: HttpMethod, url: string, body?: unknown, onHeaders?: (headers: Headers) => void): Promise<T> {
+  private async request<T>(method: HttpMethod, url: string, body?: unknown, onHeaders?: (headers: Headers) => void, once = false): Promise<T> {
     const headers = this.headers();
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
@@ -306,7 +313,7 @@ export class ShipmondoClient implements UpstreamClient {
       init.body = JSON.stringify(body);
     }
 
-    return this.execute(method, url, init, async response => {
+    return this.execute(method, url, init, once, async response => {
       if (isRedirect(response.status)) {
         await discardBody(response);
         throw new UpstreamRedirectError(this.redactor.redact(redirectRefusedMessage(response, method, url)), {
@@ -345,9 +352,10 @@ export class ShipmondoClient implements UpstreamClient {
     method: HttpMethod,
     url: string,
     init: RequestInit,
+    once: boolean,
     handle: (response: Response) => Promise<R>,
   ): Promise<R> {
-    const maxAttempts = method === 'GET' ? this.maxAttempts : 1;
+    const maxAttempts = method === 'GET' && !once ? this.maxAttempts : 1;
     let slept = 0;
 
     for (let attempt = 1; ; attempt += 1) {

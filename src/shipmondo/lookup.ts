@@ -55,6 +55,9 @@ function tracked(value: unknown): z.infer<typeof trackedShipment> {
 
 /** The order statuses of an order that is still to be shipped. */
 const TO_SHIP = new Set(['open', 'processing', 'packed', 'on_hold']);
+/** The payment statuses of a paid order, and of one whose amount is at least reserved. */
+const PAID = new Set(['paid', 'marked_as_paid']);
+const PAID_OR_AUTHORIZED = new Set(['paid', 'marked_as_paid', 'authorized']);
 /** Rows per page when the server pages through sales orders itself. */
 export const UNSHIPPED_PAGE_SIZE = 25;
 /** The most pages one call reads. */
@@ -76,7 +79,7 @@ export const unshippedOutputShape = {
  */
 export async function listUnshippedOrders(
   client: UpstreamClient,
-  input: { createdFrom?: string; createdTo?: string; includeOnHold?: boolean; pages?: number; fromPage?: number },
+  input: { createdFrom?: string; createdTo?: string; includeOnHold?: boolean; payment?: 'paid' | 'paid_or_authorized'; pages?: number; fromPage?: number },
 ): Promise<unknown> {
   const pages = input.pages ?? 4;
   const first = input.fromPage ?? 1;
@@ -100,6 +103,7 @@ export async function listUnshippedOrders(
       const status = order.orderStatus ?? '';
       if (!TO_SHIP.has(status) || (status === 'on_hold' && input.includeOnHold === false)) continue;
       if (order.shippedPercent !== null && order.shippedPercent >= 100) continue;
+      if (input.payment && !(input.payment === 'paid' ? PAID : PAID_OR_AUTHORIZED).has(order.paymentStatus ?? '')) continue;
       orders.push(order);
     }
     if (rows.length < UNSHIPPED_PAGE_SIZE || (totalPages !== null && page >= totalPages)) {

@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Shipment drafts: `get_shipment_draft`, `create_shipment_draft`, `update_shipment_draft` and `delete_shipment_draft`.
+  A draft is a shipment prepared but not booked, so it costs nothing; a person checks it and books it in Shipmondo.
+  The delete reads the draft right before and refuses one it cannot read.
+- Bulk waybills for pallets: `get_bulk_waybill`, `create_bulk_waybill` (always created open, so nothing is booked
+  yet; Bring needs the loading date and the terminal), `close_bulk_waybill` (books the routing labels and attaches the waybill and labels as PDF files; marked
+  `costsMoney` and `movesMoney`, and under the freight guards: the same waybill is not closed twice within 10 minutes,
+  and a close counts as one booking), `list_load_carriers` and `add_load_carrier`.
+- `cancel_fulfillment`: cancel a packing that has not been shipped.
+- More documents as files: `get_labels` (up to 25 shipments at once), `get_shipment_waybill`, `get_letter_waybill`
+  (a change: for Deutsche Post and DHL Parcel, bags or containers close the open order with the carrier) and
+  `get_shipment_qr_code` (Shipmondo's `qr_codes` list).
+- Lookups: `get_shipment_requirements` (Shipmondo's schema of a booking for a product, route and services; a POST
+  that books nothing, allowed to a read-only tool), `list_service_point_types` and `get_tracking_coverage`.
+- `print_documents`: up to 50 documents in order on one computer's printers.
+- `get_shipping_overview`: what was shipped in a period, counted by the server (shipments, returns, parcels, the sum of
+  the prices per carrier and per receiver country, summed in hundredths), and says when it read only part.
+- `list_unshipped_orders` takes `payment` (`paid`, or `paid_or_authorized`) to list only the paid orders still to ship.
 
 - `create_shipment` (and the return label) books with Shipmondo's `parties` model instead of the deprecated
   `sender` and `receiver` objects; the receiver's instruction goes in `delivery_details`.
