@@ -195,6 +195,7 @@ describe('the catalog', () => {
   it('marks exactly the payment gateway changes and the freight bookings as moving money', () => {
     expect(shipmondoToolCatalog.filter(e => e.movesMoney).map(e => e.name).sort()).toEqual([
       'capture_payment',
+      'close_bulk_waybill',
       'create_return_label',
       'create_shipment',
       'refund_payment',

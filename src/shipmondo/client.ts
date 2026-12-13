@@ -66,7 +66,7 @@ export const UPSTREAM_HOST_SUFFIXES: readonly string[] = ['shipmondo.com'];
  * POST requests a read-only tool may make: they read and change nothing (price quotes: a list, or one product). Every other POST, PUT, PATCH
  * and DELETE is refused to a read-only tool.
  */
-export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list', '/quotes'];
+export const READ_ONLY_POSTS: readonly string[] = ['/quotes/list', '/quotes', '/shipments/schema'];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_RESPONSE_BYTES_LIMIT = 100 * 1024 * 1024;

@@ -145,7 +145,7 @@ function reserve(client: UpstreamClient, parts: readonly unknown[], what: string
 }
 
 /** Run one booking under the guards: held before it is sent, released only when it was certainly not made. */
-async function guarded<T>(client: UpstreamClient, parts: readonly unknown[], what: string, allowDuplicate: boolean | undefined, book: () => Promise<T>): Promise<T> {
+export async function guarded<T>(client: UpstreamClient, parts: readonly unknown[], what: string, allowDuplicate: boolean | undefined, book: () => Promise<T>): Promise<T> {
   const reservation = reserve(client, parts, what, allowDuplicate);
   try {
     return await book();
@@ -173,6 +173,8 @@ export function bookingParts(toolName: string, input: Record<string, unknown>): 
       return [['sales_order', input.salesOrderId]];
     case 'ship_fulfillment':
       return [['fulfillment', input.fulfillmentId]];
+    case 'close_bulk_waybill':
+      return [['bulk_waybill', input.waybillId]];
     case 'ship_sales_orders':
       return (Array.isArray(input.items) ? input.items : []).map(item => ['sales_order', object(item).salesOrderId]);
     default:
