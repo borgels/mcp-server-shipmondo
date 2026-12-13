@@ -112,10 +112,16 @@ export async function createBulkWaybill(
     customerNumber?: string;
     sender: AddressInput;
     receiver: AddressInput;
+    deliveryTerminal?: AddressInput;
     loadingDate?: string;
     packages: WaybillPackage[];
   },
 ): Promise<unknown> {
+  if (input.carrierCode === 'bring' && (!input.loadingDate || !input.deliveryTerminal)) {
+    throw new Error(
+      "Refused: a Bring bulk waybill needs the loading date and the Bring terminal the pallets are delivered to (deliveryTerminal). Nothing was created.",
+    );
+  }
   return client.post(
     '/waybills',
     compact({
@@ -125,6 +131,7 @@ export async function createBulkWaybill(
       sender: where(input.sender),
       receiver: where(input.receiver),
       loading: input.loadingDate ? { ...where(input.sender), date: input.loadingDate } : undefined,
+      delivery: input.deliveryTerminal ? where(input.deliveryTerminal) : undefined,
       packages: input.packages.map(toPackage),
     }),
   );
@@ -217,8 +224,10 @@ export async function shipmentQrCode(client: UpstreamClient, input: { shipmentId
   const answer = (await client.get<unknown>(`/shipments/${id}/qr_code`, { file_format: format })) as Record<string, unknown> | null;
   const kind = MIME[format] ?? MIME.pdf!;
   const files: FileAnswer['files'] = [];
-  // Shipmondo answers the file under its format's name (PDF or PNG), as base64 or as an object holding base64.
-  for (const value of Object.values(answer ?? {})) {
+  // Shipmondo answers the codes as qr_codes (a list of base64), or the file under its format's name (PDF or PNG), as
+  // base64 or as an object holding base64.
+  const values = Array.isArray(answer?.qr_codes) ? (answer.qr_codes as unknown[]) : Object.values(answer ?? {});
+  for (const value of values) {
     const blob = base64Of(value) ?? base64Of((value as Record<string, unknown> | null)?.base64);
     if (!blob) continue;
     const name = `qr-code-${id}-${files.length + 1}.${kind.extension}`;
@@ -340,7 +349,16 @@ const asDecimal = (cents: number) => `${cents < 0 ? '-' : ''}${Math.floor(Math.a
  * carrier and per receiver country. Reads the shipments created in the period (at most MAX_OVERVIEW_PAGES pages of
  * OVERVIEW_PAGE_SIZE) and says when there were more.
  */
+/** The day after a date (YYYY-MM-DD), so a date given as the end of a period includes the whole day. */
+function dayAfter(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
 export async function shippingOverview(client: UpstreamClient, input: { from: string; to: string }): Promise<unknown> {
+  // Shipmondo reads a bare date as the start of that day, so a period ending on a date ends at the start of the next one.
+  const until = /^\d{4}-\d{2}-\d{2}$/.test(input.to) ? dayAfter(input.to) : input.to;
   type Acc = { shipments: number; parcels: number; cents: number };
   const byCarrier = new Map<string, Acc>();
   const byCountry = new Map<string, Acc>();
@@ -358,7 +376,7 @@ export async function shippingOverview(client: UpstreamClient, input: { from: st
     map.set(key, acc);
   };
   for (let page = 1; page <= MAX_OVERVIEW_PAGES; page += 1) {
-    const result = await client.getPage<unknown>('/shipments', { created_at_min: input.from, created_at_max: input.to, page, per_page: OVERVIEW_PAGE_SIZE });
+    const result = await client.getPage<unknown>('/shipments', { created_at_min: input.from, created_at_max: until, page, per_page: OVERVIEW_PAGE_SIZE });
     const rows = Array.isArray(result.items) ? result.items : [];
     for (const row of rows) {
       const s = summariseShipment(row);

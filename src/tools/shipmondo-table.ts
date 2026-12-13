@@ -1432,13 +1432,14 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_create_bulk_waybill',
     title: 'Create Bulk Waybill (Shipmondo)',
-    description: `Open a bulk waybill (one consignment note for many pallets or parcels) with Bring or PostNord (pdk): sender, receiver, loading date and the packages. It is created open: nothing is booked and nothing costs money until close_bulk_waybill. ${CONFIRM}`,
+    description: `Open a bulk waybill (one consignment note for many pallets or parcels) with Bring or PostNord (pdk): sender, receiver, loading date and the packages; for Bring also the terminal and the loading date. It is created open: nothing is booked and nothing costs money until close_bulk_waybill. ${CONFIRM}`,
     inputShape: {
       carrierCode: z.enum(['bring', 'pdk']).describe('bring or pdk (PostNord).'),
       customerNumber: z.string().trim().min(1).max(60).optional().describe('The carrier agreement, when there are several.'),
       sender: address,
       receiver: address,
-      loadingDate: dateTime.optional().describe('When the goods are loaded at the sender.'),
+      deliveryTerminal: address.optional().describe('Bring: the Bring terminal the pallets are delivered to (required for Bring).'),
+      loadingDate: dateTime.optional().describe('When the goods are loaded at the sender (required for Bring).'),
       packages: z.array(waybillPackage).min(1).max(50),
     },
     annotations: APPEND_TOOL_ANNOTATIONS,
@@ -1546,7 +1547,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_get_letter_waybill',
     title: 'Get Letter Waybill (Shipmondo)',
-    description: 'The waybill for letter products handed over in a period (Deutsche Post, Asendia, Bring or DHL Parcel), attached to the answer as a PDF file.',
+    description: `The waybill for letter products handed over in a period (Deutsche Post, Asendia, Bring or DHL Parcel), attached to the answer as a PDF file. For Deutsche Post and DHL Parcel, giving bags or containers closes the open order with the carrier, so this is a change. ${CONFIRM}`,
     inputShape: {
       carrierCode: z.enum(['deutsche_post', 'asendia', 'bring', 'dhl_parcel']),
       from: dateTime,
@@ -1555,10 +1556,11 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       containers: z.number().int().min(0).max(1000).optional(),
     },
     outputShape: fileOutputShape,
-    annotations: READ_TOOL_ANNOTATIONS,
+    annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: false,
     summary: 'Fetched letter waybill.',
-    upstream: [read('/documents/waybill')],
+    upstream: [{ access: 'write', method: 'GET', path: '/documents/waybill' }],
+    // Closing a letter order with the carrier is none of the business functions (src/functions.ts).
     functions: [],
     fileAnswer: true,
     handler: async (client, input) => letterWaybill(client, input),

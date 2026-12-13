@@ -67,20 +67,20 @@ Not included: webhooks, carrier agreement setup (`/setups/carriers`) and other a
 | `shipmondo_list_bulk_waybills` | Bulk waybills: one consignment note for many pallets or parcels. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_bookkeeping_integrations` | The accounting systems the account sends sales to. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
 | `shipmondo_list_payment_gateways` | The payment gateways connected to the account, which capture and refund go through. Answers one page: page and perPage (at most 50) choose it, and totalPages says how many there are. |
-| `shipmondo_get_shipping_overview` | What was shipped in a period in one answer: shipments, returns, parcels and the sum of their prices, per carrier and per receiver country. Reads up to 500 shipments and says when there were more. |
+| `shipmondo_get_shipping_overview` | What was shipped in a period in one answer: shipments, returns, parcels and the sum of their prices, per carrier and per receiver country. Reads up to 500 shipments and says when there were more; a bare end date includes the whole day. |
 | `shipmondo_get_shipment_draft` | One shipment draft (a shipment prepared but not booked): product, services, parties and parcels. |
 | `shipmondo_create_shipment_draft` *(write)* | Prepare a shipment as a draft without booking it. Nothing is booked and nothing costs money; a person checks the draft and books it in Shipmondo. |
 | `shipmondo_update_shipment_draft` *(write)* | Change a shipment draft; only the fields given change. Books nothing. |
 | `shipmondo_delete_shipment_draft` *(write)* | Delete (archive) a shipment draft. A draft was never booked; it is read right before, and refused when it cannot be read. |
 | `shipmondo_get_bulk_waybill` | One bulk waybill: carrier, status, sender, receiver and the shipment with its routing labels. |
-| `shipmondo_create_bulk_waybill` *(write)* | Open a bulk waybill with Bring or PostNord. Always created open: nothing is booked until it is closed. |
+| `shipmondo_create_bulk_waybill` *(write)* | Open a bulk waybill with Bring or PostNord. Always created open: nothing is booked until it is closed. Bring needs the loading date and the Bring terminal. |
 | `shipmondo_close_bulk_waybill` *(write, costs money, moves money)* | Close an open bulk waybill: Shipmondo books its routing labels, and the waybill and labels are attached as PDF files. Under the freight guards (no second close within 10 minutes; counts as one booking). |
 | `shipmondo_list_load_carriers` | The load carriers on a PostNord bulk waybill. |
 | `shipmondo_add_load_carrier` *(write)* | Add a pallet, cage, box or envelope to an open PostNord bulk waybill. |
 | `shipmondo_cancel_fulfillment` *(write)* | Cancel a packing that has not been shipped, so the lines can be packed again. |
 | `shipmondo_get_labels` | The labels of up to 25 shipments in one call, attached as files. |
 | `shipmondo_get_shipment_waybill` | The waybill of one shipment, where the carrier gives one, as a PDF file. |
-| `shipmondo_get_letter_waybill` | The waybill for letter products handed over in a period, as a PDF file. |
+| `shipmondo_get_letter_waybill` *(write)* | The waybill for letter products handed over in a period, as a PDF file. For Deutsche Post and DHL Parcel, giving bags or containers closes the open order with the carrier. |
 | `shipmondo_get_shipment_qr_code` | The QR code of a shipment booked with the QR code service, as a file. |
 | `shipmondo_get_shipment_requirements` | Which fields a shipment needs for a product, route and services. Books nothing. |
 | `shipmondo_list_service_point_types` | The kinds of service point a product can deliver to in a country. |

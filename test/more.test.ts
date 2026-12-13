@@ -105,6 +105,18 @@ describe('bulk waybills', () => {
     expect(calls[0]?.body.sender).toEqual({ name: 'Demo Lager ApS', address1: 'Industrivej 1', zipcode: '5000', city: 'Odense C', country_code: 'DK' });
   });
 
+  it('create_bulk_waybill with Bring needs the terminal and the loading date, and sends the terminal as delivery', async () => {
+    const { gw, calls } = recording(() => ({ body: { id: 6, status: 'open' } }));
+    const packages = [{ productCode: 'BRI_PPB', packageType: 'PARCEL', amount: 1, weightGrams: 200000 }];
+    const refused = await gw.callTool('create_bulk_waybill', { carrierCode: 'bring', sender: ADDRESS, receiver: ADDRESS, packages });
+    expect(refused.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    const terminal = { ...ADDRESS, name: 'Bring Terminal', address1: 'Terminalvej 3' };
+    await gw.callTool('create_bulk_waybill', { carrierCode: 'bring', sender: ADDRESS, receiver: ADDRESS, deliveryTerminal: terminal, loadingDate: '2026-12-09T08:00:00Z', packages });
+    expect(calls[0]?.body.delivery).toMatchObject({ name: 'Bring Terminal', address1: 'Terminalvej 3' });
+    expect(calls[0]?.body.loading).toMatchObject({ date: '2026-12-09T08:00:00Z', name: 'Demo Lager ApS' });
+  });
+
   it('close_bulk_waybill attaches the waybill and the routing labels, and refuses closing it twice within 10 minutes', async () => {
     const { gw, calls } = recording(() => ({ body: { id: 5, status: 'closed', base64: PDF, shipment: { id: 77, label_base64: PDF } } }));
     const result = await gw.callTool('close_bulk_waybill', { waybillId: '5' });
@@ -131,6 +143,16 @@ describe('fulfillments, files, lookups and printing', () => {
     const result = await gw.callTool('get_labels', { shipmentIds: ['42', '43', '42'] });
     expect(calls[0]?.query.get('ids')).toBe('42,43');
     expect((result.structuredContent as { files: Array<{ name: string }> }).files.map(f => f.name)).toEqual(['label-42-1.pdf', 'label-43-1.zpl']);
+  });
+
+  it('get_shipment_qr_code reads the list of codes Shipmondo documents, as PNG too', async () => {
+    const { gw, calls } = recording(() => ({ body: { qr_codes: [PDF, PDF] } }));
+    const result = await gw.callTool('get_shipment_qr_code', { shipmentId: '42', fileFormat: 'png' });
+    expect(calls[0]?.query.get('file_format')).toBe('png');
+    expect((result.structuredContent as { files: Array<{ name: string; mimeType: string }> }).files).toMatchObject([
+      { name: 'qr-code-42-1.png', mimeType: 'image/png' },
+      { name: 'qr-code-42-2.png', mimeType: 'image/png' },
+    ]);
   });
 
   it('get_shipment_qr_code reads the file under its format name', async () => {
@@ -196,6 +218,8 @@ describe('the shipping overview and the paid orders to ship', () => {
     const result = await gw.callTool('get_shipping_overview', { from: '2026-12-08', to: '2026-12-08' });
     expect(result.isError).toBeUndefined();
     expect(calls[0]?.query.get('created_at_min')).toBe('2026-12-08');
+    // A bare end date includes the whole day: Shipmondo reads a date as the start of that day.
+    expect(calls[0]?.query.get('created_at_max')).toBe('2026-12-09');
     const data = result.structuredContent as Record<string, any>;
     expect(data).toMatchObject({ shipments: 4, returns: 1, parcels: 5, price: '50.25', shipmentsWithoutPrice: 1, complete: true });
     expect(data.byCarrier[0]).toEqual({ key: 'gls', shipments: 2, parcels: 3, price: '50.05' });
@@ -214,5 +238,24 @@ describe('the shipping overview and the paid orders to ship', () => {
     expect((paid.structuredContent as { orders: Array<{ id: string }> }).orders.map(o => o.id)).toEqual(['1', '4']);
     const reserved = await gw.callTool('list_unshipped_orders', { pages: 1, payment: 'paid_or_authorized' });
     expect((reserved.structuredContent as { orders: Array<{ id: string }> }).orders.map(o => o.id)).toEqual(['1', '2', '4']);
+  });
+});
+
+describe('the letter waybill is a change', () => {
+  it('is refused when writes are off, since giving bags or containers closes the order with the carrier', async () => {
+    const calls: string[] = [];
+    const gw = createShipmondoGateway({
+      apiUser: 'uuuu-ssss-eeee-rrrr-1',
+      apiKey: API_KEY,
+      baseUrl: BASE,
+      maxAttempts: 1,
+      fetchImpl: (async (input: string | URL | Request) => {
+        calls.push(String(input));
+        return Response.json({ base64: PDF });
+      }) as typeof fetch,
+    });
+    const result = await gw.callTool('get_letter_waybill', { carrierCode: 'deutsche_post', from: '2026-12-08T00:00:00Z', to: '2026-12-08T23:59:59Z', bags: 2 });
+    expect(result.isError).toBe(true);
+    expect(calls).toHaveLength(0);
   });
 });
