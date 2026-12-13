@@ -47,7 +47,11 @@ export function draftBody(input: DraftInput): Record<string, unknown> {
     contents: input.contents,
     parties,
     delivery_details: input.receiver?.instruction ? { instruction: input.receiver.instruction } : undefined,
-    parcels: input.parcels?.map(toShipmondoParcel),
+    // A draft's parcel names its contents `description` (a booked shipment's: `content`).
+    parcels: input.parcels?.map(parcel => {
+      const { content, ...rest } = toShipmondoParcel(parcel) as Record<string, unknown>;
+      return compact({ ...rest, description: content });
+    }),
     service_point_id: input.servicePointId,
   });
 }
@@ -204,7 +208,8 @@ export async function letterWaybill(
   client: UpstreamClient,
   input: { carrierCode: string; from: string; to: string; bags?: number; containers?: number },
 ): Promise<FileAnswer> {
-  const answer = (await client.get<unknown>('/documents/waybill', {
+  // Sent once: with bags or containers it closes the open order with the carrier, so a lost answer is not asked again.
+  const answer = (await client.getOnce<unknown>('/documents/waybill', {
     carrier_code: input.carrierCode,
     from_time: input.from,
     to_time: input.to,
@@ -271,7 +276,7 @@ export async function shipmentRequirements(
     await client.post('/shipments/schema', {
       own_agreement: input.ownAgreement ?? false,
       product_code: input.productCode,
-      service_codes: input.serviceCodes ?? '',
+      service_codes: (input.serviceCodes ?? '').split(',').filter(code => code.length > 0),
       parties: [
         { type: 'sender', country_code: input.senderCountry },
         { type: 'receiver', country_code: input.receiverCountry },

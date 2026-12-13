@@ -53,7 +53,7 @@ describe('shipment drafts', () => {
       serviceCodes: 'EMAIL_NT,SMS_NT',
       sender: ADDRESS,
       receiver: { ...ADDRESS, name: 'Lise Jensen', instruction: 'Ved bagdøren' },
-      parcels: [{ weightGrams: 1000 }],
+      parcels: [{ weightGrams: 1000, content: 'Kaffe' }],
       reference: 'Ordre 1001',
     });
     expect(result.isError).toBeUndefined();
@@ -63,6 +63,8 @@ describe('shipment drafts', () => {
     expect(calls[0]?.body.parties.map((p: { type: string }) => p.type)).toEqual(['sender', 'receiver']);
     expect(calls[0]?.body.delivery_details).toEqual({ instruction: 'Ved bagdøren' });
     expect(calls[0]?.body.reference).toBe('Ordre 1001');
+    // A draft's parcel names its contents description.
+    expect(calls[0]?.body.parcels).toEqual([{ quantity: 1, weight: 1000, description: 'Kaffe' }]);
   });
 
   it('update_shipment_draft sends only the fields given, and refuses an empty change', async () => {
@@ -172,6 +174,7 @@ describe('fulfillments, files, lookups and printing', () => {
 
   it('get_shipment_requirements is a read: a POST that books nothing, allowed without writes', async () => {
     const calls: string[] = [];
+    const bodies: unknown[] = [];
     const gw = createShipmondoGateway({
       apiUser: 'uuuu-ssss-eeee-rrrr-1',
       apiKey: API_KEY,
@@ -179,12 +182,22 @@ describe('fulfillments, files, lookups and printing', () => {
       maxAttempts: 1,
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         calls.push(`${init?.method} ${new URL(String(input)).pathname}`);
+        bodies.push(JSON.parse(String(init?.body)));
         return Response.json({ type: 'object', required: ['parties'] });
       }) as typeof fetch,
     });
-    const result = await gw.callTool('get_shipment_requirements', { productCode: 'GLSDK_SD', senderCountry: 'DK', receiverCountry: 'DE' });
+    const result = await gw.callTool('get_shipment_requirements', { productCode: 'GLSDK_SD', serviceCodes: 'EMAIL_NT,SMS_NT', senderCountry: 'DK', receiverCountry: 'DE' });
     expect(result.isError).toBeUndefined();
     expect(calls).toEqual(['POST /api/public/v3/shipments/schema']);
+    expect(bodies[0]).toEqual({
+      own_agreement: false,
+      product_code: 'GLSDK_SD',
+      service_codes: ['EMAIL_NT', 'SMS_NT'],
+      parties: [
+        { type: 'sender', country_code: 'DK' },
+        { type: 'receiver', country_code: 'DE' },
+      ],
+    });
   });
 
   it('print_documents sends the jobs in order to one computer', async () => {
@@ -257,5 +270,41 @@ describe('the letter waybill is a change', () => {
     const result = await gw.callTool('get_letter_waybill', { carrierCode: 'deutsche_post', from: '2026-12-08T00:00:00Z', to: '2026-12-08T23:59:59Z', bags: 2 });
     expect(result.isError).toBe(true);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('the letter waybill is sent once', () => {
+  it('is not asked again when the answer is lost, even with retries on', async () => {
+    let calls = 0;
+    const gw = createShipmondoGateway({
+      apiUser: 'uuuu-ssss-eeee-rrrr-1',
+      apiKey: API_KEY,
+      baseUrl: BASE,
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+      policy: { enableWrites: true },
+      fetchImpl: (async () => {
+        calls += 1;
+        return new Response('bad gateway', { status: 502 });
+      }) as typeof fetch,
+    });
+    const result = await gw.callTool('get_letter_waybill', { carrierCode: 'deutsche_post', from: '2026-12-08T00:00:00Z', to: '2026-12-08T23:59:59Z', bags: 1 });
+    expect(result.isError).toBe(true);
+    expect(calls).toBe(1);
+  });
+});
+
+describe('the shipping overview reads on and says when it stopped', () => {
+  it('pages through, and is not complete when there were more pages than it reads', async () => {
+    const row = { id: 1, carrier_code: 'gls', price: '10.00', parcels: [{ quantity: 1, weight: 100 }], receiver: { country_code: 'DK' } };
+    const pages: string[] = [];
+    const { gw } = recording(call => {
+      pages.push(call.query.get('page') ?? '');
+      return { body: Array.from({ length: 50 }, () => row), headers: { 'x-total-pages': '30' } };
+    });
+    const result = await gw.callTool('get_shipping_overview', { from: '2026-11-01T00:00:00Z', to: '2026-11-30T23:59:59Z' });
+    const data = result.structuredContent as Record<string, any>;
+    expect(pages).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+    expect(data).toMatchObject({ shipments: 500, complete: false, price: '5000.00' });
   });
 });

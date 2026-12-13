@@ -381,6 +381,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Freight was bought: the price is drawn from the Shipmondo balance or invoiced by Shipmondo.",
   "FreightLimitError",
   "From list_staff_accounts.",
+  "GET that changes something",
   "Get Account (Shipmondo)",
   "Get Balance (Shipmondo)",
   "Get Bulk Waybill (Shipmondo)",

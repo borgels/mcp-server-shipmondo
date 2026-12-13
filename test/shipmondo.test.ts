@@ -223,6 +223,7 @@ describe('the read-only client', () => {
   it('allows the quote POST and nothing else', async () => {
     const inner = {
       get: async () => 'got',
+      getOnce: async () => 'got once',
       getPage: async () => ({ items: [], page: 1, perPage: 20, totalCount: 0, totalPages: 1 }),
       post: async () => 'posted',
       patch: async () => 'patched',
