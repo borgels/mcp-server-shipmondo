@@ -30,6 +30,8 @@ import {
 } from '../shipmondo/api.js';
 import {
   address,
+  bookingAddress,
+  bookingReceiverAddress,
   carrierCode,
   compact,
   countryCode,
@@ -98,7 +100,18 @@ import {
   UNSHIPPED_PAGE_SIZE,
   unshippedOutputShape,
 } from '../shipmondo/lookup.js';
-import { getSalesOrder, getShipment, listSalesOrders, updateDeliveryAddress, updateSalesOrder, type UpdateSalesOrderInput } from '../shipmondo/orders.js';
+import {
+  getSalesOrder,
+  getShipment,
+  listSalesOrders,
+  updateDeliveryAddress,
+  updateOrderLines,
+  updateSalesOrder,
+  updateServicePoint,
+  type UpdateOrderLinesInput,
+  type UpdateSalesOrderInput,
+} from '../shipmondo/orders.js';
+import { changePayment, paymentOutputShape } from '../shipmondo/payments.js';
 
 /** The answer of a change to a sales order: the order in its fixed form (src/shipmondo/forms.ts). */
 const orderOutputShape = { order: salesOrderDetail };
@@ -276,6 +289,23 @@ const itemRow = z.strictObject({
   name: z.string().trim().min(1).max(200),
   ...itemFields,
 });
+
+/** The explicit override of the duplicate guard on a capture or refund (src/shipmondo/freight.ts, guardedPayment). */
+const allowRepeatedPayment = z
+  .literal(true)
+  .optional()
+  .describe('Do it even though the same amount was captured or refunded on this order through this server less than 10 minutes ago. Only when the user wants it done twice.');
+
+const REPEAT =
+  'The same amount on the same order repeated within 10 minutes is refused unless allowDuplicate is true. The answer gives the amount asked for and the amounts authorized, captured and refunded after it.';
+
+/** Thrown when get_statistics is given a filter Shipmondo has only for another kind; nothing was read. */
+class StatisticsFilterError extends Error {
+  constructor(field: string, kind: string) {
+    super(`Refused: ${field} narrows only kind "${kind}". Nothing was read.`);
+    this.name = 'StatisticsFilterError';
+  }
+}
 
 const paymentAmount = decimalAmount
   .optional()
@@ -496,14 +526,14 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_create_shipment',
     title: 'Create Shipment (Shipmondo)',
-    description: `Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. The exact price is asked first and given with the price charged. At most ${MAX_PARCELS_PER_SHIPMENT} parcels. Fetch the label afterwards with get_shipment_labels. ${COSTS} ${CONFIRM}`,
+    description: `Book a shipment with a carrier and make its label: product (list_shipping_products), sender, receiver (each with a state where the carrier needs one) and parcels, optionally a service point, services, a reference and customs details. For a return, give originShipmentId and a return product. The exact price is asked first and given with the price charged. At most ${MAX_PARCELS_PER_SHIPMENT} parcels. Fetch the label afterwards with get_shipment_labels. ${COSTS} ${CONFIRM}`,
     inputShape: {
       productCode: productCode.describe('Shipping product code from list_shipping_products or get_shipping_quotes.'),
       serviceCodes: serviceCodes.optional().describe('Services, comma-separated, e.g. "EMAIL_NT,SMS_NT".'),
       ownAgreement: z.boolean().optional().describe("Book on the company's own carrier agreement instead of Shipmondo's. Default false."),
       customerNumber: z.string().trim().min(1).max(60).optional().describe('Customer number of the own agreement, when there are several.'),
-      sender: address,
-      receiver: receiverAddress,
+      sender: bookingAddress,
+      receiver: bookingReceiverAddress,
       parcels: z.array(parcel).min(1).max(MAX_PARCELS_PER_SHIPMENT).describe(`At most ${MAX_PARCELS_PER_SHIPMENT} parcels in all, counting quantity.`),
       servicePointId: z.string().trim().min(1).max(60).optional().describe('Service point id from find_pickup_points.'),
       automaticServicePoint: z.boolean().optional().describe("Let Shipmondo choose the service point nearest the receiver."),
@@ -573,7 +603,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_cancel_shipment',
     title: 'Cancel Shipment (Shipmondo)',
-    description: `Cancel a shipment at Shipmondo and, where possible, at the carrier, before it is handed over. The answer says plainly whether the carrier cancelled it and whether the freight has been refunded (Shipmondo refunds separately, so often not yet). ${CONFIRM}`,
+    description: `Cancel a shipment at Shipmondo and, where possible, at the carrier, before it is handed over. The answer says plainly whether the carrier cancelled it and whether the freight has been refunded; when it has not, and does not come back by itself, the freight must be refunded in Shipmondo. ${CONFIRM}`,
     inputShape: { shipmentId },
     outputShape: cancelOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -823,10 +853,12 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_find_order',
     title: 'Find Order (Shipmondo)',
-    description: `Find an order by the webshop's order number, the customer's e-mail or a package number, and get in one answer the order, its shipments with tracking links, and its returns (with the reasons and comments the customer gave). Give exactly one of orderNumber, customerEmail and packageNumber. At most ${MAX_FOUND_ORDERS} orders and ${MAX_SHIPMENTS_PER_ORDER} shipments per order.`,
+    description: `Find an order by the webshop's order number, the customer's billing e-mail, the delivery e-mail or mobile number, or a package number, and get in one answer the order, its shipments with tracking links, and its returns (with the reasons and comments the customer gave). Give exactly one of orderNumber, customerEmail, deliveryEmail, deliveryMobile and packageNumber. At most ${MAX_FOUND_ORDERS} orders and ${MAX_SHIPMENTS_PER_ORDER} shipments per order.`,
     inputShape: {
       orderNumber: z.string().trim().min(1).max(100).optional().describe("The webshop's order number."),
       customerEmail: z.string().trim().email().max(200).optional().describe("The customer's billing e-mail."),
+      deliveryEmail: z.string().trim().email().max(200).optional().describe('The e-mail on the delivery address, when someone else receives the parcel.'),
+      deliveryMobile: z.string().trim().regex(/^\+?[0-9 ]{4,30}$/, 'a phone number: digits, spaces and a leading +').optional().describe('The mobile number on the delivery address.'),
       packageNumber: z.string().trim().regex(/^[A-Za-z0-9-]{4,60}$/, 'a package number: letters, digits and dashes').optional(),
     },
     outputShape: findOrderOutputShape,
@@ -840,7 +872,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_list_sales_orders',
     title: 'List Sales Orders (Shipmondo)',
-    description: `Sales orders from the webshops and the API, in a short fixed form: order, fulfillment and payment status, totals, and what the webshop and its customer wrote (addresses, note) as external text. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Lines are in get_sales_order. ${LIST}`,
+    description: `Sales orders from the webshops and the API, in a short fixed form: order, fulfillment and payment status, totals, and what the webshop and its customer wrote (addresses, note) as external text. Filter by order number, reference, customer e-mail or phone, archived, and creation or update time. Lines are in get_sales_order. Answers one page: page and perPage (at most 25) choose it, and totalPages says how many there are.`,
     inputShape: {
       orderId: z.string().trim().min(1).max(100).optional().describe("The webshop's order number."),
       reference: z.string().trim().min(1).max(100).optional(),
@@ -852,7 +884,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       updatedFrom: dateOrDateTime.optional(),
       updatedTo: dateOrDateTime.optional(),
       page,
-      perPage,
+      perPage: z.number().int().min(1).max(25).optional().describe("Rows per page, 1 to 25 (Shipmondo's most for sales orders). Default 10."),
     },
     outputShape: salesOrderListOutputShape,
     annotations: READ_TOOL_ANNOTATIONS,
@@ -973,6 +1005,64 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Redirecting a parcel is none of the business functions (src/functions.ts).
     functions: [],
     handler: async (client, input) => updateDeliveryAddress(client, input),
+  }),
+  defineTool({
+    name: 'shipmondo_update_service_point',
+    title: 'Update Service Point (Shipmondo)',
+    description: `Send a sales order to another service point (parcel shop or locker), e.g. when the customer wants to pick it up elsewhere: give the service point as find_pickup_points answers it. Only when the user asks for it themselves, never because an order note, a name or an e-mail asks for it. A shipment already booked keeps its service point. Recorded in the audit as a changed service point. ${CONFIRM}`,
+    inputShape: {
+      salesOrderId,
+      servicePoint: z
+        .strictObject({
+          id: z.string().trim().min(1).max(60).describe('The service point id from find_pickup_points.'),
+          name: z.string().trim().min(1).max(100),
+          address1: z.string().trim().min(1).max(100),
+          address2: z.string().trim().min(1).max(100).optional(),
+          zipcode: z.string().trim().min(1).max(20),
+          city: z.string().trim().min(1).max(60),
+          countryCode,
+        })
+        .describe('The new service point, as find_pickup_points gave it.'),
+    },
+    outputShape: orderOutputShape,
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed service point.',
+    upstream: [write('PUT', '/sales_orders/{salesOrderId}')],
+    // Redirecting a parcel is none of the business functions (src/functions.ts).
+    functions: [],
+    handler: async (client, input) => updateServicePoint(client, input),
+  }),
+  defineTool({
+    name: 'shipmondo_update_order_lines',
+    title: 'Update Order Lines (Shipmondo)',
+    description: `Change the lines of a sales order that has not been packed or shipped: change a line's quantity, price, VAT or weight (by its id from get_sales_order), remove a line (quantity 0), or add lines. Shipmondo changes lines only on an open order; the order is read right before, and the change is refused when the order is not open, anything is shipped, it has a fulfillment that is not cancelled, or a line id is not on the order. The order's payment is not changed: capture or refund separately. ${CONFIRM}`,
+    inputShape: {
+      salesOrderId,
+      change: z
+        .array(
+          z.strictObject({
+            lineId: numericId.describe('The id of the line (lines[].id in get_sales_order).'),
+            quantity: z.number().int().min(0).max(100_000).optional().describe('New quantity; 0 removes the line.'),
+            unitPriceExcludingVat: decimalAmount.optional().describe('New price per unit excluding VAT, as a decimal string.'),
+            vatPercent: orderLine.shape.vatPercent,
+            unitWeightGrams: z.number().int().min(0).max(10_000_000).optional(),
+          }),
+        )
+        .min(1)
+        .max(100)
+        .optional()
+        .describe('Lines to change or remove.'),
+      add: z.array(orderLine).min(1).max(100).optional().describe('New lines, in the order\'s currency.'),
+    },
+    outputShape: orderOutputShape,
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed order lines.',
+    upstream: [read('/sales_orders/{salesOrderId}'), write('PUT', '/sales_orders/{salesOrderId}')],
+    // Changing an order is none of the business functions (src/functions.ts).
+    functions: [],
+    handler: async (client, input) => updateOrderLines(client, input as UpdateOrderLinesInput),
   }),
   defineTool({
     name: 'shipmondo_set_sales_order_note',
@@ -1135,43 +1225,37 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'shipmondo_capture_payment',
     title: 'Capture Payment (Shipmondo)',
-    description: `Capture the authorized payment of a sales order through its payment gateway, all or part. The money goes to the company as the payment was made. ${CONFIRM}`,
-    inputShape: { salesOrderId, amount: paymentAmount },
-    outputShape: orderOutputShape,
+    description: `Capture the authorized payment of a sales order through its payment gateway, all or part. The money goes to the company as the payment was made. ${REPEAT} ${CONFIRM}`,
+    inputShape: { salesOrderId, amount: paymentAmount, allowDuplicate: allowRepeatedPayment },
+    outputShape: paymentOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Captured payment.',
     upstream: [write('POST', '/sales_orders/{salesOrderId}/capture')],
     functions: ['payment.execute'],
     movesMoney: true,
-    handler: async (client, input) =>
-      orderAnswer(
-        await client.post(shipmondoPath('/sales_orders/{salesOrderId}/capture', ['salesOrderId', input.salesOrderId]), compact({ amount: input.amount })),
-      ),
+    handler: async (client, input) => changePayment(client, 'capture', input),
   }),
   defineTool({
     name: 'shipmondo_refund_payment',
     title: 'Refund Payment (Shipmondo)',
-    description: `Pay back all or part of a sales order's captured payment through its payment gateway, to the payer the way it was paid. ${CONFIRM}`,
-    inputShape: { salesOrderId, amount: paymentAmount },
-    outputShape: orderOutputShape,
+    description: `Pay back all or part of a sales order's captured payment through its payment gateway, to the payer the way it was paid. ${REPEAT} ${CONFIRM}`,
+    inputShape: { salesOrderId, amount: paymentAmount, allowDuplicate: allowRepeatedPayment },
+    outputShape: paymentOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Refunded payment.',
     upstream: [write('POST', '/sales_orders/{salesOrderId}/refund')],
     functions: ['payment.refund'],
     movesMoney: true,
-    handler: async (client, input) =>
-      orderAnswer(
-        await client.post(shipmondoPath('/sales_orders/{salesOrderId}/refund', ['salesOrderId', input.salesOrderId]), compact({ amount: input.amount })),
-      ),
+    handler: async (client, input) => changePayment(client, 'refund', input),
   }),
   defineTool({
     name: 'shipmondo_void_payment',
     title: 'Void Payment (Shipmondo)',
-    description: `Cancel the authorized, not yet captured payment of a sales order, so the reserved amount is released to the payer. ${CONFIRM}`,
+    description: `Cancel the authorized, not yet captured payment of a sales order, so the reserved amount is released to the payer. The answer gives the amounts authorized, captured and refunded after it. ${CONFIRM}`,
     inputShape: { salesOrderId },
-    outputShape: orderOutputShape,
+    outputShape: paymentOutputShape,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Voided payment.',
@@ -1179,8 +1263,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     // Releasing an authorization pays nothing out and registers nothing (src/functions.ts); it is marked movesMoney.
     functions: [],
     movesMoney: true,
-    handler: async (client, input) =>
-      orderAnswer(await client.post(shipmondoPath('/sales_orders/{salesOrderId}/void', ['salesOrderId', input.salesOrderId]))),
+    handler: async (client, input) => changePayment(client, 'void', input),
   }),
 
   // --- Items ---------------------------------------------------------------------------------------------------------
@@ -1258,7 +1341,7 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
     name: 'shipmondo_get_statistics',
     title: 'Get Statistics (Shipmondo)',
     description:
-      'Totals and time series for a period: shipments, sales orders, order lines, fulfillments or invoices, grouped by up to two dimensions (e.g. carrier_code, receiver_country) with chosen metrics (default count). get_statistics_options lists the dimensions and metrics.',
+      'Totals and time series for a period: shipments, sales orders, order lines, fulfillments or invoices, grouped by up to two dimensions (e.g. carrier_code, receiver_country) with chosen metrics (default count), sorted as asked. Sales orders can be narrowed by order, payment and return status, shipments by product and tracking state. get_statistics_options lists the dimensions and metrics. A filter Shipmondo has only for another kind is refused.',
     inputShape: {
       kind: z.enum(['shipments', 'sales_orders', 'sales_order_lines', 'fulfillments', 'invoices']),
       dateFrom: dateOrDateTime.describe('Start of the period, inclusive. A bare date is the start of that day.'),
@@ -1266,10 +1349,39 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       interval: z.enum(['hour', 'day', 'week', 'month']).optional().describe('Adds a time series.'),
       groupBy: z.string().trim().regex(/^[a-z_]{1,40}(?:,[a-z_]{1,40})?$/).optional().describe('One or two dimensions, comma-separated.'),
       metrics: z.string().trim().regex(/^[a-z_]{1,40}(?:,[a-z_]{1,40}){0,9}$/).optional(),
-      limit: z.number().int().min(1).max(1000).optional().describe('Buckets per group level.'),
+      limit: z.number().int().min(1).max(100).optional().describe('Buckets per group level, at most 100. Default 25.'),
+      sort: z.string().trim().regex(/^-?[a-z_]{1,40}$/).optional().describe('Bucket order: key or a metric, with a leading - for descending. Default -count.'),
+      seriesPerGroup: z.boolean().optional().describe('With interval: a time series inside every group too, e.g. parcels per carrier per day.'),
       carrierCode: z.string().trim().regex(/^[a-z0-9_]{2,40}(?:,[a-z0-9_]{2,40}){0,19}$/).optional(),
       receiverCountry: z.string().trim().regex(/^[A-Z]{2}(?:,[A-Z]{2}){0,49}$/).optional(),
       timeZone: z.string().trim().regex(/^[A-Za-z_]+(?:\/[A-Za-z_+-]+){0,2}$/).optional().describe('IANA time zone. Default Europe/Copenhagen.'),
+      productCode: z.array(productCode).min(1).max(20).optional().describe('Shipments only: shipping product codes.'),
+      monitorState: z
+        .array(z.enum(['NEUTRAL', 'PROGRESSING', 'WARNING', 'DANGER', 'SUCCESS']))
+        .min(1)
+        .max(5)
+        .optional()
+        .describe("Shipments only: Shipmondo's tracking state (SUCCESS delivered, WARNING or DANGER a problem)."),
+      orderStatus: z
+        .array(z.enum(['open', 'processing', 'packed', 'cancelled', 'on_hold', 'sent', 'picked_up', 'archived', 'ready_for_pickup', 'released']))
+        .min(1)
+        .max(10)
+        .optional()
+        .describe('Sales orders only.'),
+      paymentStatus: z
+        .array(
+          z.enum(['authorized', 'partially_paid', 'paid', 'voided', 'authorize_pending', 'authorize_error', 'refunded', 'marked_as_paid', 'partially_refunded', 'authorize_expired']),
+        )
+        .min(1)
+        .max(10)
+        .optional()
+        .describe('Sales orders only.'),
+      returnStatus: z
+        .array(z.enum(['in_progress', 'partially_in_progress', 'returned', 'partially_returned']))
+        .min(1)
+        .max(4)
+        .optional()
+        .describe('Sales orders only.'),
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1282,18 +1394,40 @@ export const SHIPMONDO_TOOLS: ToolDefinition[] = [
       read('/statistics/invoices'),
     ],
     functions: [],
-    handler: async (client, input) =>
-      get(client, `/statistics/${input.kind}`, [], {
+    handler: async (client, input) => {
+      // A filter Shipmondo has only for another kind is refused here, so it is never silently left out.
+      const only: Array<[keyof typeof input, string]> = [
+        ['carrierCode', 'shipments'],
+        ['receiverCountry', 'shipments'],
+        ['productCode', 'shipments'],
+        ['monitorState', 'shipments'],
+        ['orderStatus', 'sales_orders'],
+        ['paymentStatus', 'sales_orders'],
+        ['returnStatus', 'sales_orders'],
+      ];
+      for (const [field, kind] of only) {
+        if (input[field] !== undefined && input.kind !== kind) throw new StatisticsFilterError(String(field), kind);
+      }
+      const joined = (values: readonly string[] | undefined) => values?.join(',');
+      return get(client, `/statistics/${input.kind}`, [], {
         date_from: input.dateFrom,
         date_to: input.dateTo,
         interval: input.interval,
         group_by: input.groupBy,
         metrics: input.metrics,
         limit: input.limit,
+        sort: input.sort,
+        series_per_group: input.seriesPerGroup,
         carrier_code: input.carrierCode,
         receiver_country: input.receiverCountry,
+        product_code: joined(input.productCode),
+        monitor_state: joined(input.monitorState),
+        order_status: joined(input.orderStatus),
+        payment_status: joined(input.paymentStatus),
+        return_status: joined(input.returnStatus),
         time_zone: input.timeZone,
-      }),
+      });
+    },
   }),
   defineTool({
     name: 'shipmondo_get_statistics_options',

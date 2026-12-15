@@ -174,20 +174,20 @@ async function describeOrder(client: UpstreamClient, raw: unknown): Promise<z.in
 /** Thrown when find_order is not given exactly one thing to look up by; nothing was read. */
 export class LookupInputError extends Error {
   constructor() {
-    super('Give exactly one of orderNumber, customerEmail and packageNumber. Nothing was looked up.');
+    super('Give exactly one of orderNumber, customerEmail, deliveryEmail, deliveryMobile and packageNumber. Nothing was looked up.');
     this.name = 'LookupInputError';
   }
 }
 
 /**
- * Find an order by the webshop's order number, the customer's e-mail or a package number, and give in one answer the
- * order, its shipments with tracking links, and its returns.
+ * Find an order by the webshop's order number, the customer's billing e-mail, the delivery e-mail or mobile number, or
+ * a package number, and give in one answer the order, its shipments with tracking links, and its returns.
  */
 export async function findOrder(
   client: UpstreamClient,
-  input: { orderNumber?: string; customerEmail?: string; packageNumber?: string },
+  input: { orderNumber?: string; customerEmail?: string; deliveryEmail?: string; deliveryMobile?: string; packageNumber?: string },
 ): Promise<unknown> {
-  const given = [input.orderNumber, input.customerEmail, input.packageNumber].filter(value => value !== undefined).length;
+  const given = [input.orderNumber, input.customerEmail, input.deliveryEmail, input.deliveryMobile, input.packageNumber].filter(value => value !== undefined).length;
   if (given !== 1) throw new LookupInputError();
   let orders: unknown[] = [];
   let moreMatches = false;
@@ -202,6 +202,8 @@ export async function findOrder(
 
   if (input.orderNumber !== undefined) orders = await ordersBy({ order_id: input.orderNumber });
   else if (input.customerEmail !== undefined) orders = await ordersBy({ bill_to_email: input.customerEmail });
+  else if (input.deliveryEmail !== undefined) orders = await ordersBy({ ship_to_email: input.deliveryEmail });
+  else if (input.deliveryMobile !== undefined) orders = await ordersBy({ ship_to_mobile: input.deliveryMobile });
   else if (input.packageNumber !== undefined) {
     const found = await client.get<unknown>('/shipments', { package_number: input.packageNumber, per_page: 5 });
     const shipments = (Array.isArray(found) ? found : []).slice(0, 5);

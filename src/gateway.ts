@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { FREIGHT_GUARDS, freightBookingKeys as freightKeys } from './shipmondo/freight.js';
+import { FREIGHT_GUARDS, freightBookingKeys as freightKeys, paymentRepeatKeys as paymentKeys } from './shipmondo/freight.js';
 import { splitFiles } from './shipmondo/files.js';
 import { UNTRUSTED_CONTENT_NOTE } from './shipmondo/annotations.js';
 import { DEFAULT_BASE_URL, ShipmondoClient, type ShipmondoClientOptions } from './shipmondo/client.js';
@@ -533,4 +533,14 @@ export const shipmondoFreightGuards = FREIGHT_GUARDS;
  */
 export function freightBookingKeys(toolName: string, input: GatewayJsonObject): string[] {
   return freightKeys(toolName, input as Record<string, unknown>);
+}
+
+/**
+ * The key of the capture or refund a call would make (SHA-256 hex; none for any other tool): the same action on the
+ * same sales order with the same amount gives the same key. This server refuses a repeat within the duplicate window
+ * of shipmondoFreightGuards, per process; a host that runs several keeps these keys per tenant to hold it across
+ * them. With or without the shipmondo_ prefix.
+ */
+export function paymentRepeatKeys(toolName: string, input: GatewayJsonObject): string[] {
+  return paymentKeys(toolName, input as Record<string, unknown>);
 }

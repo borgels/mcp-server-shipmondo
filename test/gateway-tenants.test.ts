@@ -233,6 +233,11 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   },
   update_sales_order: { salesOrderId: '9', orderStatus: 'on_hold' },
   update_delivery_address: { salesOrderId: '9', shipTo: ADDRESS },
+  update_service_point: {
+    salesOrderId: '9',
+    servicePoint: { id: '95558', name: 'Kiosken', address1: 'Vestergade 1', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' },
+  },
+  update_order_lines: { salesOrderId: '9', change: [{ lineId: '5', quantity: 0 }], add: [{ name: 'Kaffe', quantity: 1, unitPriceExcludingVat: '40.00' }] },
   set_sales_order_note: { salesOrderId: '9', note: 'Ring før levering' },
   hold_sales_order: { salesOrderId: '9' },
   resume_sales_order: { salesOrderId: '9' },
@@ -344,6 +349,7 @@ describe('tool catalog', () => {
           shipped_percent: 0,
           payment_status: null,
           order_fulfillments: [],
+          order_lines: [{ id: 5 }],
           // A shipment a return label can be made from.
           parties: [
             { type: 'sender', name: 'Demo Lager ApS', address1: 'Industrivej 1', postal_code: '5000', city: 'Odense C', country_code: 'DK' },

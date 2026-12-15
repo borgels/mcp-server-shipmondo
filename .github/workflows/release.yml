@@ -70,8 +70,8 @@ jobs:
             const tag = process.argv[1];
             const pkg = require("./package.json");
             const srv = require("./server.json");
-            const npm = srv.packages.find((p) => p.registryType === "npm") ?? {};
-            const versions = { "package.json": pkg.version, "server.json": srv.version, "server.json npm package": npm.version };
+            const npm = (srv.packages ?? []).find((p) => p.registryType === "npm");
+            const versions = { "package.json": pkg.version, "server.json": srv.version, ...(npm ? { "server.json npm package": npm.version } : {}) };
             const bad = Object.entries(versions).filter(([, v]) => v !== tag);
             for (const [file, v] of bad) console.error(`::error::${file} version ${v} does not match tag ${tag}`);
             process.exit(bad.length ? 1 : 0);

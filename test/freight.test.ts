@@ -180,7 +180,7 @@ describe('booking through a template', () => {
 describe('cancel_shipment', () => {
   for (const [refunded, expected] of [
     [true, /has been refunded/],
-    [false, /NOT been refunded yet/],
+    [false, /NOT been refunded\. .*must be refunded in Shipmondo/],
     [undefined, /did not say whether the freight was refunded/],
   ] as const) {
     it(`says plainly when refunded is ${String(refunded)}`, async () => {

@@ -331,3 +331,142 @@ describe('pick lists and packing slips', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('find_order by the delivery address', () => {
+  it('looks up by the delivery e-mail or mobile number', async () => {
+    const { gw, calls } = recording(() => ({ body: [] }));
+    await gw.callTool('find_order', { deliveryEmail: 'lise@example.com' });
+    await gw.callTool('find_order', { deliveryMobile: '+45 12 34 56 78' });
+    expect(calls[0]?.query.get('ship_to_email')).toBe('lise@example.com');
+    expect(calls[1]?.query.get('ship_to_mobile')).toBe('+45 12 34 56 78');
+    const both = await gw.callTool('find_order', { deliveryEmail: 'lise@example.com', orderNumber: '1042' });
+    expect(both.isError).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('update_service_point', () => {
+  it('sends only the service point, and the audit says the service point changed', async () => {
+    const records: Array<Record<string, any>> = [];
+    const calls: Array<{ method: string; body?: any }> = [];
+    const gw = createShipmondoGateway({
+      apiUser: 'uuuu-ssss-eeee-rrrr-1',
+      apiKey: API_KEY,
+      baseUrl: BASE,
+      maxAttempts: 1,
+      fetchImpl: (async (_input: string, init?: RequestInit) => {
+        calls.push({ method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return Response.json({ id: 9, order_status: 'open' });
+      }) as unknown as typeof fetch,
+      policy: { enableWrites: true, audit: record => void records.push(record as Record<string, any>) },
+    });
+    const servicePoint = { id: '95558', name: 'Kiosken', address1: 'Vestergade 1', zipcode: '8000', city: 'Aarhus C', countryCode: 'DK' };
+    const result = await gw.callTool('update_service_point', { salesOrderId: '9', servicePoint });
+    expect(result.isError).toBeUndefined();
+    expect(calls).toEqual([
+      { method: 'PUT', body: { service_point: { id: '95558', name: 'Kiosken', address1: 'Vestergade 1', zipcode: '8000', city: 'Aarhus C', country_code: 'DK' } } },
+    ]);
+    expect(records.some(record => record.target?.servicePointChanged === true)).toBe(true);
+  });
+});
+
+describe('update_order_lines', () => {
+  const openOrder = (extra: Record<string, unknown> = {}) => ({
+    id: 9,
+    order_status: 'open',
+    shipped_percent: 0,
+    order_fulfillments: [],
+    order_lines: [{ id: 5 }, { id: 6 }],
+    payment_details: { currency_code: 'DKK' },
+    ...extra,
+  });
+
+  it('changes, removes and adds lines on an open order in one request', async () => {
+    const { gw, calls } = recording(() => ({ body: openOrder() }));
+    const result = await gw.callTool('update_order_lines', {
+      salesOrderId: '9',
+      change: [{ lineId: '5', quantity: 3, unitPriceExcludingVat: '80.00' }, { lineId: '6', quantity: 0 }],
+      add: [{ name: 'Kaffe', sku: 'KAF-1', quantity: 1, unitPriceExcludingVat: '40.00' }],
+    });
+    expect(result.isError).toBeUndefined();
+    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual(['GET /sales_orders/9', 'PUT /sales_orders/9']);
+    expect(calls[1]?.body).toEqual({
+      order_lines: [
+        { id: 5, quantity: 3, unit_price_excluding_vat: '80.00' },
+        { id: 6, quantity: 0 },
+        { line_type: 'item', item_name: 'Kaffe', item_sku: 'KAF-1', quantity: 1, unit_price_excluding_vat: '40.00', currency_code: 'DKK' },
+      ],
+    });
+  });
+
+  for (const [why, order, pattern] of [
+    ['is not open', openOrder({ order_status: 'packed' }), /not open/],
+    ['has shipped something', openOrder({ shipped_percent: 50 }), /shipped/],
+    ['has a fulfillment', openOrder({ order_fulfillments: [{ id: 1, cancelled: false }] }), /fulfillment/],
+    ['has lines that cannot be read', openOrder({ order_lines: undefined }), /lines could not be read/],
+  ] as const) {
+    it(`refuses an order that ${why}, and sends nothing`, async () => {
+      const { gw, calls } = recording(() => ({ body: order }));
+      const result = await gw.callTool('update_order_lines', { salesOrderId: '9', change: [{ lineId: '5', quantity: 2 }] });
+      expect(result.isError).toBe(true);
+      expect(texts(result)[0]).toMatch(pattern);
+      expect(calls.filter(c => c.method !== 'GET')).toHaveLength(0);
+    });
+  }
+
+  it('refuses a line that is not on the order', async () => {
+    const { gw, calls } = recording(() => ({ body: openOrder() }));
+    const result = await gw.callTool('update_order_lines', { salesOrderId: '9', change: [{ lineId: '77', quantity: 2 }] });
+    expect(texts(result)[0]).toMatch(/line 77 is not a line of this order/);
+    expect(calls.filter(c => c.method !== 'GET')).toHaveLength(0);
+  });
+
+  it('lets a cancelled fulfillment through', async () => {
+    const { gw } = recording(() => ({ body: openOrder({ order_fulfillments: [{ id: 1, cancelled: true }] }) }));
+    expect((await gw.callTool('update_order_lines', { salesOrderId: '9', change: [{ lineId: '5', quantity: 2 }] })).isError).toBeUndefined();
+  });
+});
+
+describe('get_statistics', () => {
+  it("passes Shipmondo's filters, sort and series per group on", async () => {
+    const { gw, calls } = recording(() => ({ body: {} }));
+    await gw.callTool('get_statistics', {
+      kind: 'sales_orders',
+      dateFrom: '2026-11-01',
+      dateTo: '2026-11-30',
+      orderStatus: ['open', 'on_hold'],
+      paymentStatus: ['authorized'],
+      returnStatus: ['returned'],
+      sort: '-count',
+      interval: 'day',
+      seriesPerGroup: true,
+    });
+    await gw.callTool('get_statistics', { kind: 'shipments', dateFrom: '2026-11-01', dateTo: '2026-11-30', productCode: ['GLSDK_SD', 'PDK_MH'], monitorState: ['WARNING', 'DANGER'] });
+    expect(calls[0]?.path).toBe('/statistics/sales_orders');
+    expect(Object.fromEntries(calls[0]!.query)).toMatchObject({ order_status: 'open,on_hold', payment_status: 'authorized', return_status: 'returned', sort: '-count', series_per_group: 'true' });
+    expect(Object.fromEntries(calls[1]!.query)).toMatchObject({ product_code: 'GLSDK_SD,PDK_MH', monitor_state: 'WARNING,DANGER' });
+  });
+
+  it('refuses a filter Shipmondo has only for another kind, and reads nothing', async () => {
+    const { gw, calls } = recording(() => ({ body: {} }));
+    const result = await gw.callTool('get_statistics', { kind: 'shipments', dateFrom: '2026-11-01', dateTo: '2026-11-30', orderStatus: ['open'] });
+    expect(result.isError).toBe(true);
+    expect(texts(result)[0]).toMatch(/orderStatus narrows only kind "sales_orders"/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('create_shipment with a state', () => {
+  it('sends the state of a party in the parties model', async () => {
+    const { gw, calls } = recording(call => ({ body: call.path === '/quotes' ? {} : { id: 1 } }));
+    const receiver = { name: 'Demo Inc', address1: '1 Main St', zipcode: '10001', city: 'New York', state: 'NY', countryCode: 'US' };
+    const sender = { name: 'Demo Lager ApS', address1: 'Industrivej 1', zipcode: '5000', city: 'Odense C', countryCode: 'DK' };
+    const result = await gw.callTool('create_shipment', { productCode: 'UPS_STD', sender, receiver, parcels: [{ weightGrams: 1000 }], reference: 'state-test' });
+    expect(result.isError).toBeUndefined();
+    const booking = calls.find(c => c.path === '/shipments');
+    expect(booking?.body.parties).toEqual([
+      { type: 'sender', name: 'Demo Lager ApS', address1: 'Industrivej 1', postal_code: '5000', city: 'Odense C', country_code: 'DK' },
+      { type: 'receiver', name: 'Demo Inc', address1: '1 Main St', postal_code: '10001', city: 'New York', state: 'NY', country_code: 'US' },
+    ]);
+  });
+});

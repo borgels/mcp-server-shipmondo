@@ -20,7 +20,7 @@ import { compact } from './shapes.js';
  *   the account it was made on is kept, for that window, in this process; never an answer.
  * - At most MAX_PARCELS_PER_SHIPMENT parcels per shipment, and at most MAX_BOOKINGS_PER_CALL bookings per call (a batch
  *   counts its rows).
- * - Cancelling says whether Shipmondo has refunded the freight.
+ * - Cancelling says whether Shipmondo has refunded the freight, and never promises that it will.
  */
 
 /** A repeated booking is refused within this window, and the bookings of an account are counted over it. */
@@ -121,25 +121,32 @@ interface Reservation {
  * both get through: refused when the same booking is recent or in flight (unless allowed), or when the account has used
  * its bookings for the window.
  */
-function reserve(client: UpstreamClient, parts: readonly unknown[], what: string, allowDuplicate: boolean | undefined): Reservation {
+function reserve(
+  client: UpstreamClient,
+  parts: readonly unknown[],
+  what: string,
+  allowDuplicate: boolean | undefined,
+  options: { counted?: boolean; repeated?: (what: string) => Error } = {},
+): Reservation {
   const now = Date.now();
   const scope = scopeOf(client);
   const key = bookingKey(scope, parts);
+  const isCounted = options.counted !== false;
   prune(now);
   const until = recent.get(key);
-  if (allowDuplicate !== true && until !== undefined && until > now) throw new DuplicateBookingError(what);
-  if (bookingsInWindow(scope, now) >= MAX_BOOKINGS_PER_WINDOW) throw new FreightLimitError(windowLimitText());
+  if (allowDuplicate !== true && until !== undefined && until > now) throw (options.repeated ?? (w => new DuplicateBookingError(w)))(what);
+  if (isCounted && bookingsInWindow(scope, now) >= MAX_BOOKINGS_PER_WINDOW) throw new FreightLimitError(windowLimitText());
   const slot = { until: now + BOOKING_WINDOW_MS };
   const previous = recent.get(key);
   recent.delete(key);
   recent.set(key, now + DUPLICATE_WINDOW_MS);
-  counted.set(scope, [...(counted.get(scope) ?? []), slot]);
+  if (isCounted) counted.set(scope, [...(counted.get(scope) ?? []), slot]);
   return {
     release: () => {
       if (previous !== undefined && previous > Date.now()) recent.set(key, previous);
       else recent.delete(key);
       const slots = counted.get(scope);
-      if (slots) counted.set(scope, slots.filter(s => s !== slot));
+      if (isCounted && slots) counted.set(scope, slots.filter(s => s !== slot));
     },
   };
 }
@@ -153,6 +160,57 @@ export async function guarded<T>(client: UpstreamClient, parts: readonly unknown
     if (certainlyNotBooked(error)) reservation.release();
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Payments: the same capture or refund is not repeated within the window
+
+/** Thrown when the same capture or refund was made less than DUPLICATE_WINDOW_MS ago; nothing was sent. */
+export class DuplicatePaymentError extends Error {
+  constructor(what: string) {
+    super(
+      `Refused: ${what} was made through this server less than ${DUPLICATE_WINDOW_MS / 60_000} minutes ago, or is being made right now, so this looks like a repeated call. Nothing was sent and no money moved. Check the order first (get_sales_order shows the amounts captured and refunded); to do it again on purpose, repeat the call with allowDuplicate: true.`,
+    );
+    this.name = 'DuplicatePaymentError';
+  }
+}
+
+/** The amount of a capture or refund in a key: "200", "200.0" and "200.00" are one amount; none is the remaining amount. */
+function amountKey(amount: unknown): string {
+  return typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount) ? Number(amount).toFixed(2) : 'remaining';
+}
+
+/** What identifies one capture or refund: the action, the sales order and the amount. */
+export function paymentParts(toolName: string, input: Record<string, unknown>): readonly unknown[] | null {
+  const name = toolName.replace(/^shipmondo_/, '');
+  if (name !== 'capture_payment' && name !== 'refund_payment') return null;
+  return [name === 'capture_payment' ? 'capture' : 'refund', input.salesOrderId, amountKey(input.amount)];
+}
+
+/**
+ * Run one capture or refund under the duplicate guard: the same action on the same order with the same amount is
+ * refused within DUPLICATE_WINDOW_MS unless allowed. Held before it is sent, released only when it was certainly not
+ * made. It is not counted with the freight bookings.
+ */
+export async function guardedPayment<T>(client: UpstreamClient, toolName: string, input: Record<string, unknown>, what: string, run: () => Promise<T>): Promise<T> {
+  const parts = paymentParts(toolName, input);
+  if (!parts) return run();
+  const reservation = reserve(client, parts, what, input.allowDuplicate === true, { counted: false, repeated: w => new DuplicatePaymentError(w) });
+  try {
+    return await run();
+  } catch (error) {
+    if (certainlyNotBooked(error)) reservation.release();
+    throw error;
+  }
+}
+
+/**
+ * The key of the capture or refund a call would make, as SHA-256 hex (none for any other tool), for a host that holds
+ * the duplicate guard across processes.
+ */
+export function paymentRepeatKeys(toolName: string, input: Record<string, unknown>): string[] {
+  const parts = paymentParts(toolName, input);
+  return parts ? [bookingKey('', parts)] : [];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -380,7 +438,7 @@ export async function cancelShipment(client: UpstreamClient, input: { shipmentId
     : refunded === true
       ? 'The freight has been refunded to the account.'
       : refunded === false
-        ? 'The freight has NOT been refunded yet. Shipmondo refunds it separately, once the carrier has confirmed the cancellation; cancelling does not trigger the refund itself.'
+        ? 'The freight has NOT been refunded. If it does not come back by itself once the carrier has confirmed the cancellation, it must be refunded in Shipmondo; check the balance movements (list_balance_movements).'
         : 'Shipmondo did not say whether the freight was refunded; check the balance movements (list_balance_movements).';
   return { cancelled, cancelledAtCarrier: flag(answer?.cancelled_at_carrier), refunded, refundNote };
 }
@@ -417,6 +475,7 @@ function partyAddress(shipment: Party, type: 'sender' | 'receiver') {
     address2: text(p.address2, 100),
     zipcode: text(p.zipcode ?? p.postal_code, 20),
     city: text(p.city, 60),
+    state: text(p.state, 60),
     countryCode,
     email: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : undefined,
     mobile: text(p.mobile ?? p.phone, 30),

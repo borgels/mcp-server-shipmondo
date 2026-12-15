@@ -165,8 +165,8 @@ export interface CreateShipmentInput {
   serviceCodes?: string;
   ownAgreement?: boolean;
   customerNumber?: string;
-  sender: AddressInput;
-  receiver: AddressInput & { instruction?: string };
+  sender: AddressInput & { state?: string };
+  receiver: AddressInput & { instruction?: string; state?: string };
   parcels: ParcelInput[];
   servicePointId?: string;
   automaticServicePoint?: boolean;
@@ -352,25 +352,28 @@ export function salesOrderBody(input: CreateSalesOrderInput): Record<string, unk
     ship_to: toShipmondoAddress(input.shipTo),
     bill_to: toShipmondoAddress(input.billTo ?? input.shipTo),
     payment_details: { currency_code: input.currencyCode, amount_including_vat: input.amountIncludingVat, vat_amount: input.vatAmount },
-    order_lines: input.lines.map(line =>
-      compact({
-        line_type: line.lineType ?? 'item',
-        item_name: line.name,
-        item_sku: line.sku,
-        quantity: line.quantity,
-        unit_price_excluding_vat: line.unitPriceExcludingVat,
-        vat_percent: line.vatPercent,
-        currency_code: input.currencyCode,
-        unit_weight: line.unitWeightGrams,
-        item_variant_code: line.variantCode,
-        item_barcode: line.barcode,
-        item_bin: line.bin,
-        discount_amount_excluding_vat: line.discountExcludingVat,
-        country_code_of_origin: line.countryOfOrigin,
-        customs_commodity_code: line.commodityCode,
-      }),
-    ),
+    order_lines: input.lines.map(line => orderLineBody(line, input.currencyCode)),
     tags: input.tags,
+  });
+}
+
+/** A new order line in Shipmondo's form (POST /sales_orders, and a new line in PUT /sales_orders/{id}). */
+export function orderLineBody(line: SalesOrderLineInput, currencyCode: string | undefined): Record<string, unknown> {
+  return compact({
+    line_type: line.lineType ?? 'item',
+    item_name: line.name,
+    item_sku: line.sku,
+    quantity: line.quantity,
+    unit_price_excluding_vat: line.unitPriceExcludingVat,
+    vat_percent: line.vatPercent,
+    currency_code: currencyCode,
+    unit_weight: line.unitWeightGrams,
+    item_variant_code: line.variantCode,
+    item_barcode: line.barcode,
+    item_bin: line.bin,
+    discount_amount_excluding_vat: line.discountExcludingVat,
+    country_code_of_origin: line.countryOfOrigin,
+    customs_commodity_code: line.commodityCode,
   });
 }
 

@@ -67,6 +67,15 @@ export const receiverAddress = address.extend({
   instruction: text(200).optional().describe('Delivery instruction to the carrier, where the product supports it.'),
 });
 
+/** The state or province of a party in a booking, which some carriers need for countries such as the US and Canada. */
+const state = text(60).optional().describe('State or province, where the carrier needs it (e.g. for the US or Canada).');
+
+/** A sender address in a booking (POST /shipments, the parties model). */
+export const bookingAddress = address.extend({ state });
+
+/** A receiver address in a booking, with the delivery instruction some products take. */
+export const bookingReceiverAddress = receiverAddress.extend({ state });
+
 /** An address for a price quote: only where from and where to. */
 export const quoteAddress = z.strictObject({
   address1: text(100),
@@ -111,7 +120,7 @@ export function toShipmondoAddress(value: AddressInput & { instruction?: string 
 }
 
 /** A party of a shipment in Shipmondo's parties model: the address with postal_code and one phone number. */
-export function toShipmondoParty(type: 'sender' | 'receiver', value: AddressInput): Record<string, unknown> {
+export function toShipmondoParty(type: 'sender' | 'receiver', value: AddressInput & { state?: string }): Record<string, unknown> {
   return compact({
     type,
     name: value.name,
@@ -120,6 +129,7 @@ export function toShipmondoParty(type: 'sender' | 'receiver', value: AddressInpu
     address2: value.address2,
     postal_code: value.zipcode,
     city: value.city,
+    state: value.state,
     country_code: value.countryCode,
     email: value.email,
     phone: value.mobile ?? value.telephone,

@@ -98,7 +98,7 @@ describe('sales orders', () => {
   it('list_sales_orders answers short rows, and cuts the list to the size limit', async () => {
     const big = { order_note: 'n'.repeat(5000) };
     const { gw } = recording(() => Array.from({ length: 50 }, (_, i) => order(i + 1, { ...big, ship_to: { name: 'z'.repeat(5000) } })));
-    const result = await gw.callTool('list_sales_orders', { perPage: 50 });
+    const result = await gw.callTool('list_sales_orders', { perPage: 25 });
     expect(result.isError).toBeUndefined();
     const data = result.structuredContent as { salesOrders: Array<Record<string, any>>; truncated?: boolean };
     expect(data.salesOrders[0]).not.toHaveProperty('lines');

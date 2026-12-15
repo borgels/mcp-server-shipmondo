@@ -158,10 +158,13 @@ const ID_FIELDS = [
 const FREE_TEXT_FIELDS = ['name', 'sku', 'orderId', 'reference', 'packageNumber', 'note'] as const;
 
 /** Write payload objects: only their field names are logged. */
-const PAYLOAD_FIELDS = ['sender', 'receiver', 'shipTo', 'billTo', 'customs', 'pickupAddress'] as const;
+const PAYLOAD_FIELDS = ['sender', 'receiver', 'shipTo', 'billTo', 'customs', 'pickupAddress', 'servicePoint'] as const;
 
 /** The tool that sends a sales order's parcel to a new address; its audit records say so. */
 export const DELIVERY_ADDRESS_TOOL = 'shipmondo_update_delivery_address';
+
+/** The tool that sends a sales order's parcel to another service point; its audit records say so. */
+export const SERVICE_POINT_TOOL = 'shipmondo_update_service_point';
 
 /** Build the audit `target` for a tool input. Values not listed above are not logged. */
 export function auditTarget(input: unknown, toolName?: string): Record<string, unknown> | undefined {
@@ -187,6 +190,9 @@ export function auditTarget(input: unknown, toolName?: string): Record<string, u
   // A new delivery address redirects a parcel: the record says so in words of its own.
   if (toolName === DELIVERY_ADDRESS_TOOL) {
     target.deliveryAddressChanged = true;
+  }
+  if (toolName === SERVICE_POINT_TOOL) {
+    target.servicePointChanged = true;
   }
 
   for (const field of PAYLOAD_FIELDS) {
