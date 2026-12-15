@@ -51,7 +51,9 @@ not held to these guarantees.
   tool of its own (`update_delivery_address`) that a host can give apart from
   changing orders; `update_sales_order` does not take an address, the tools
   that book from an order take none, and the audit record of the change says
-  `deliveryAddressChanged`.
+  `deliveryAddressChanged`. Another service point (parcel shop) likewise has a
+  tool of its own (`update_service_point`), whose audit record says
+  `servicePointChanged`.
 
 **Not guaranteed (residual risk):** a vendor that deliberately echoes the
 customer's own key back in data. Results are redacted on a best-effort

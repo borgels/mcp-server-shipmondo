@@ -15,15 +15,16 @@ describe('version and package metadata', () => {
   });
 
   it('keeps server.json in sync with package.json', () => {
-    const server = readJson('../server.json') as {
-      name: string;
-      version: string;
-      packages: Array<{ registryType: string; identifier: string; version: string }>;
-    };
+    const server = readJson('../server.json') as { name: string; version: string };
     expect(server.name).toBe(pkg.mcpName);
     expect(server.version).toBe(pkg.version);
-    const npm = server.packages.find(p => p.registryType === 'npm');
-    expect(npm?.identifier).toBe(pkg.name);
-    expect(npm?.version).toBe(pkg.version);
+  });
+
+  it('names no npm package in server.json, since the package is not published on npm', () => {
+    const server = readJson('../server.json') as { packages?: Array<{ registryType: string }> };
+    expect((server.packages ?? []).some(p => p.registryType === 'npm')).toBe(false);
+    expect(JSON.stringify(server)).not.toMatch(/\bnpx\b/);
+    // The registry needs an install option: the README's quick start, which installs from the GitHub release.
+    expect((server as { websiteUrl?: string }).websiteUrl).toBe('https://github.com/borgels/mcp-server-shipmondo#quick-start');
   });
 });

@@ -24,6 +24,6 @@ Project layout:
 
 ## Releasing
 
-1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
+1. Bump the version in `package.json`, `server.json` (`version`) and `src/version.ts`; tests and CI check that they agree. `server.json` names no npm package, since the server is not published on npm, and points to the README's quick start as its `websiteUrl`; before `NPM_PUBLISH` is turned on, add the npm package (with `SHIPMONDO_*` environment variables, as in [configuration.md](configuration.md)) back to it, and remove the test in `test/version.test.ts` that forbids it. Update `CHANGELOG.md`. Merge.
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. Every version gets its tag, also one that is only used embedded, so each published or vendored package can be traced to its commit.
 3. `release.yml` tests and packs the package and attaches the tarball to the GitHub release of the tag (creating the release when there is none), so it can be installed or vendored from there. npm and the MCP Registry are not used unless the repository variable `NPM_PUBLISH` is `true`; then the tarball also goes to npm through trusted publishing and `server.json` to the MCP Registry. `publish.yml` pushes the `vX.Y.Z` image.

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0
+
+- Payments: the sales order form gives `authorizedAmount`, `capturedAmount` and `refundedAmount` (decimal strings in
+  the order's `currencyCode`). `capture_payment`, `refund_payment` and `void_payment` answer the order and a `payment`
+  object with the amount asked for and the amounts after the change. The same capture or refund (same order, same
+  amount; no amount is the remaining amount) is refused within 10 minutes unless `allowDuplicate: true`, held before
+  it is sent like a freight booking and not counted with the bookings. `paymentRepeatKeys` gives a host its key.
+- New tools: `update_service_point` (send a sales order to another parcel shop; recorded in the audit as
+  `servicePointChanged`) and `update_order_lines` (change, remove with quantity 0, or add lines on an open sales order
+  that has not been packed or shipped; the order is read right before and every check fails closed).
+- `find_order` also finds an order by the delivery e-mail (`deliveryEmail`) or mobile number (`deliveryMobile`).
+- `get_statistics` takes `sort`, `seriesPerGroup`, `productCode` and `monitorState` (shipments) and `orderStatus`,
+  `paymentStatus` and `returnStatus` (sales orders), and refuses a filter Shipmondo has only for another kind
+  (`carrierCode` and `receiverCountry` are shipments only). `limit` is at most 100, as in Shipmondo's API.
+- `create_shipment` takes a `state` on the sender and receiver, where the carrier needs one.
+- `list_sales_orders` takes `perPage` up to 25, Shipmondo's limit for sales orders.
+- `cancel_shipment` no longer promises that Shipmondo refunds the freight: when it has not been refunded and does not
+  come back by itself, it must be refunded in Shipmondo.
+- The README's example answers only what the server can tell (no delivery status).
+- `server.json` names no npm package, since the server is not published on npm, and points to the README's quick
+  start (installing from the GitHub release) as its `websiteUrl`; CI and the release check the npm package's version
+  only when there is one.
+- A test checks that no tool marked `movesMoney` takes a field that chooses who gets the money (an account, bank,
+  payee, cash on delivery or freight payer), and that their inputs refuse unknown fields.
+
 ## 0.2.0
 
 - Shipment drafts: `get_shipment_draft`, `create_shipment_draft`, `update_shipment_draft` and `delete_shipment_draft`.

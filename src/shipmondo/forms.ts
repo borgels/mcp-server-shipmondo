@@ -178,6 +178,9 @@ const salesOrderFields = {
   currencyCode: z.string().nullable(),
   amountIncludingVat: z.string().nullable(),
   vatAmount: z.string().nullable(),
+  authorizedAmount: z.string().nullable().describe('Amount the payment gateway has authorized (reserved), as a decimal string in currencyCode.'),
+  capturedAmount: z.string().nullable().describe('Amount captured (drawn) through the payment gateway, as a decimal string in currencyCode.'),
+  refundedAmount: z.string().nullable().describe('Amount paid back through the payment gateway, as a decimal string in currencyCode.'),
   linesTotal: z.number().describe('Order lines on the order.'),
   externalText: z
     .strictObject({
@@ -224,6 +227,9 @@ export function salesOrderForm(value: unknown): z.infer<typeof salesOrderSummary
     currencyCode: code(payment.currency_code),
     amountIncludingVat: amountString(payment.amount_including_vat),
     vatAmount: amountString(payment.vat_amount),
+    authorizedAmount: amountString(payment.authorized_amount),
+    capturedAmount: amountString(payment.captured_amount),
+    refundedAmount: amountString(payment.refunded_amount),
     linesTotal: list(o.order_lines).length,
     externalText: {
       reference: externalText(o.reference, L.code),

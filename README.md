@@ -14,7 +14,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Ship
 The answers below are shortened. The shop, customers and numbers are made up.
 
 **"Where is order 10482?"**
-> Shipped yesterday with GLS, package 05212345678, delivered to a parcel shop today. No returns.
+> Shipped yesterday with GLS to the parcel shop Kiosken on Vestergade, package 05212345678. Here is GLS's tracking page for it. No returns.
 
 Uses `shipmondo_find_order`.
 
@@ -47,10 +47,10 @@ Uses `shipmondo_get_statistics`.
 
 | Area | What the assistant can do |
 |---|---|
-| Orders | Find an order with its shipments and returns; list orders to ship; create, change, hold, resume, mark paid; delete an untouched order made through the API |
+| Orders | Find an order with its shipments and returns; list orders to ship; create, change, hold, resume, mark paid; change the lines, the delivery address or the parcel shop; delete an untouched order made through the API |
 | Shipping | Compare prices, book shipments and return labels, book pickups, cancel a shipment, ship an order or many at once |
 | Documents | Labels, customs papers, pick lists, packing slips and end of day lists as files; print through Shipmondo's print client |
-| Payments | Capture, refund or void an order's payment through its payment gateway (the money always goes back the way it came) |
+| Payments | Capture, refund or void an order's payment through its payment gateway, with the amounts in the answer (the money always goes back the way it came, and the same amount is not captured or refunded twice within 10 minutes) |
 | Items | Read, create (also many at once) and update items |
 | Account | Balance and its movements, payment requests, staff, statistics |
 
