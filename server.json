@@ -3,6 +3,7 @@
   "name": "io.github.borgels/mcp-server-shipmondo",
   "title": "Shipmondo",
   "description": "Unofficial MCP server for Shipmondo: shipments, labels, pickups, returns and orders.",
+  "websiteUrl": "https://github.com/borgels/mcp-server-shipmondo#quick-start",
   "repository": {
     "url": "https://github.com/borgels/mcp-server-shipmondo",
     "source": "github"
