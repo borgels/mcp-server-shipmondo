@@ -24,5 +24,7 @@ describe('version and package metadata', () => {
     const server = readJson('../server.json') as { packages?: Array<{ registryType: string }> };
     expect((server.packages ?? []).some(p => p.registryType === 'npm')).toBe(false);
     expect(JSON.stringify(server)).not.toMatch(/\bnpx\b/);
+    // The registry needs an install option: the README's quick start, which installs from the GitHub release.
+    expect((server as { websiteUrl?: string }).websiteUrl).toBe('https://github.com/borgels/mcp-server-shipmondo#quick-start');
   });
 });

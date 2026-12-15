@@ -19,8 +19,9 @@
 - `cancel_shipment` no longer promises that Shipmondo refunds the freight: when it has not been refunded and does not
   come back by itself, it must be refunded in Shipmondo.
 - The README's example answers only what the server can tell (no delivery status).
-- `server.json` names no npm package, since the server is not published on npm; CI and the release check the npm
-  package's version only when there is one.
+- `server.json` names no npm package, since the server is not published on npm, and points to the README's quick
+  start (installing from the GitHub release) as its `websiteUrl`; CI and the release check the npm package's version
+  only when there is one.
 - A test checks that no tool marked `movesMoney` takes a field that chooses who gets the money (an account, bank,
   payee, cash on delivery or freight payer), and that their inputs refuse unknown fields.
 
